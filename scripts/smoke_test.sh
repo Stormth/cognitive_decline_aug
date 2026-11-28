@@ -14,6 +14,15 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   fi
 fi
 
+# 路径检查：dry-run 用的 local 输出必须落在仓库内（防止配置写死某台机器的绝对路径）
+python - <<'EOF'
+from src.common.config import PROJECT_ROOT, load_paths
+out = load_paths("local")["out_root"].resolve()
+if PROJECT_ROOT.resolve() not in out.parents:
+    raise SystemExit(f"错误：local.out_root 不在仓库内 -> {out}")
+print(f"[路径检查] out_root = {out}")
+EOF
+
 echo "=== Exp0 文本基线 ==="
 python -m src.exp0_baseline.train_text --dry-run
 

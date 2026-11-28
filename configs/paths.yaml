@@ -11,8 +11,9 @@
 active: cluster
 
 local:  # 仅 dry-run 自检使用；不含 data_root
-  project_root: "C:/Users/gth15/WorkBuddy/2026-11-23-18-37-18/cognitive_decline_aug"
-  out_root: "C:/Users/gth15/WorkBuddy/2026-11-23-18-37-18/cognitive_decline_aug/outputs"
+  # 用相对路径（相对仓库根），这样本机 Windows 与集群 Linux 都能用
+  project_root: "."
+  out_root: "outputs"
 
 cluster:
   project_root: "/work/2026/guotianhang/cognitive_decline_aug"
