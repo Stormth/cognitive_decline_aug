@@ -4,7 +4,7 @@
 > 配套：`README.md`（项目说明）、`../认知下降数据增广研究备忘.md`（方法依据）。
 >
 > **在哪里敲什么**：
-> - **本机 Windows**：PowerShell 或 CMD → 只做 Step 0 自检、Step 1 传代码
+> - **本机 Windows**：PowerShell 或 CMD → 只做 Step 0 自检；代码经 GitHub 同步
 > - **集群**：SSH 登录后是 Linux shell → Step 2~6 全部在集群终端里敲
 >
 > 真实数据只在集群 `/work/2026/guotianhang/cognitive_decline_aug/data/`。
@@ -33,7 +33,7 @@ cd C:\Users\gth15\WorkBuddy\2026-11-23-18-37-18\cognitive_decline_aug
 
 ---
 
-## Step 1 · 从 Windows 连集群 + 传代码
+## Step 1 · 连集群 + 拉取代码
 
 ### 1.1 连接（按集群指南）
 
