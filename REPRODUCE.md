@@ -1,0 +1,236 @@
+# 复现手册（照着做即可）
+
+> **环境**：本机 Windows，集群 Linux。**本机只跑代码和 toy 自检，真实数据只在集群。
+> 配套：`README.md`（项目说明）、`../认知下降数据增广研究备忘.md`（方法依据）。
+>
+> **在哪里敲什么**：
+> - **本机 Windows**：PowerShell 或 CMD → 只做 Step 0 自检、Step 1 传代码
+> - **集群**：SSH 登录后是 Linux shell → Step 2~6 全部在集群终端里敲
+>
+> 真实数据只在集群 `/work/2026/guotianhang/cognitive_decline_aug/data/`。
+
+复现分 6 步，从拿到数据到跑出 Exp0/Exp1 结果。**先做 Step 0 自检**确认链路通。
+
+---
+
+## Step 0 · 本机自检（Windows，5 分钟，不碰真实数据）
+
+在本机 PowerShell 或文件资源管理器里双击运行：
+
+```powershell
+cd C:\Users\gth15\WorkBuddy\2026-11-23-18-37-18\cognitive_decline_aug
+.\scripts\smoke_test.bat
+```
+
+（CMD 里则是 `scripts\smoke_test.bat`；Git Bash 用户也可 `bash scripts/smoke_test.sh`。）
+
+看到 `ALL PASSED` 即表示 Exp0/Exp1 全链路、多种子、量化指标都正常。
+这一步用的是内存里生成的 toy 数据，输出只写本地 `outputs/`，不读写真实数据。
+
+> 提示：本机 Python 用 `python` 命令即可（已验证系统 Python 3.11 装齐了
+> numpy/scipy/scikit-learn/pyyaml）。若报"找不到模块"，先
+> `python -m pip install numpy scipy scikit-learn pyyaml`。
+
+---
+
+## Step 1 · 从 Windows 连集群 + 传代码
+
+### 1.1 连接（按集群指南）
+
+```powershell
+ssh -o BatchMode=yes mu01 "echo LOGIN_OK"     # 判断认证状态
+ssh guotianhang@mu01                           # 登录跳板，再 ssh 到计算节点
+```
+
+若 `Connection closed` → 浏览器打开 `https://frp.dang.group:55310/`
+（密码 `cca.cca`）重新认证。院内直连可跳过 frp：mu01 `10.10.17.200`。
+
+### 1.2 传代码（只传代码，不传数据）
+
+代码是小文本文件，可以走 scp/sftp（**数据绝不能走 scp**，见 Step 2）。
+
+**注意当前目录**：如果你已经在 `cognitive_decline_aug` 目录里（Step 0 自检后就是），
+下面两条二选一：
+
+```powershell
+# 方式 A：退回父目录，传整个文件夹（推荐，集群上目录名保持 cognitive_decline_aug）
+cd ..
+scp -r cognitive_decline_aug guotianhang@mu01:/work/2026/guotianhang/
+
+# 方式 B：留在项目目录，把当前目录内容传过去（注意末尾 ./ 和目标路径）
+scp -r ./ guotianhang@mu01:/work/2026/guotianhang/cognitive_decline_aug/
+```
+
+> 若报 `No such file or directory`，就是路径写错了——先 `pwd` 看当前在哪。
+> 也可临时清掉本机 toy 输出再传：`Remove-Item -Recurse -Force outputs\exp1\*_toy.jsonl`。
+
+或用 FileZilla / WinSCP 图形化上传整个 `cognitive_decline_aug/` 文件夹。
+
+### 1.3 集群上装依赖
+
+```bash
+cd /work/2026/guotianhang/cognitive_decline_aug
+bash scripts/setup_cluster_env.sh     # 在已有 Pytorch_for_LDBH 上补装依赖 + 验证 GPU
+```
+
+确认路径配置：`configs/paths.yaml` 的 `active: cluster`，`cluster.data_root` 指向
+`/work/2026/guotianhang/cognitive_decline_aug/data`。
+
+---
+
+## Step 2 · 准备数据（集群 Linux shell 中执行，决定复现哪条基准）
+
+两个官方基准，**数据格式不同，路线不同**：
+
+| 数据集 | 人数 (train/test) | 转录 | 复现路线 |
+|---|---|---|---|
+| **ADReSS 2020** | 108 / 48 | 有人工 CHAT(.cha) | 推荐先做：文本轨直接可用，无需 ASR |
+| **ADReSSo 2021** | 166 / 71 | 无，需 ASR | 音频轨 + 用 Whisper 生成转录 |
+
+### 2.1 获取数据
+
+- DementiaBank（TalkBank）需申请账号：https://dementia.talkbank.org/access/
+- 申请通过后下载 ADReSS / ADReSSo 数据包
+- **大文件走网盘**：`https://siat.dang.group/` → 上传到 `upload` → 集群上
+  `cp /work/upload/<file> /work/2026/guotianhang/cognitive_decline_aug/data/raw/`
+- **不要 scp**（frp 只有 24Mbps、月配额 150G），更不要下载到本地
+
+假设解压后结构（实际可能略有差异，脚本会自适应探测）：
+
+```
+data/raw/adress/
+├── train/  AD_*.wav  CN_*.wav
+├── test/   AD_*.wav  CN_*.wav
+├── transcripts/  *.cha
+└── adress.csv   # 含 File_ID, Label(AD/CN), MMSE
+```
+
+### 2.2 转成项目 JSONL
+
+```bash
+cd /work/2026/guotianhang/cognitive_decline_aug
+
+# ADReSS：有 CHAT 转录，直接转（推荐先跑这个）
+python -m src.data.prepare_data --dataset adress \
+    --raw_dir /work/2026/guotianhang/cognitive_decline_aug/data/raw/adress
+
+# ADReSSo：无转录，用 Whisper large-v3 生成（耗时，4090 上跑）
+python -m src.data.prepare_data --dataset adresso \
+    --raw_dir /work/2026/guotianhang/cognitive_decline_aug/data/raw/adresso \
+    --asr whisper-1 --device cuda
+```
+
+输出在 `data/processed/<dataset>/`：`all.jsonl` + `official_split.jsonl`。
+脚本会打印 split / label 分布和有转录的样本数——**检查这几个数字对不对**
+（ADReSS 应有 156 条、ADReSSo 237 条）。
+
+关键字段：
+```json
+{"sample_id":"...","speaker":"...","label":1,"transcript":"...","audio_path":"/work/...","split":"train","mmse":17.0}
+```
+`speaker` 由脚本从文件名自动抽取（ADReSS 的 `AD_363_...wav` → `363`），
+是 subject-disjoint 划分防泄漏的关键；若你的数据集文件名不含 ID，需手动补这一列。
+
+### 2.3 用官方划分（重要，决定能否和论文对比）
+
+当前 `configs/exp0_baseline.yaml` 里 `official_split: null`，走的是按 seed 的
+subject-disjoint 随机划分。若要复现官方 train/test 数字：
+
+- 把 `split.official_split` 填成 `data/processed/<dataset>/official_split.jsonl` 的绝对路径
+- 代码会按官方 train/val/test 分组（见 `src/common/splits.py:apply_official_split`）
+
+---
+
+## Step 3 · 跑 Exp0 基线（集群 Linux shell）
+
+```bash
+cd /work/2026/guotianhang/cognitive_decline_aug
+
+# 文本基线（BERT 特征 + 线性 SVM，5 个 seed）
+python -m src.exp0_baseline.train_text --config configs/exp0_baseline.yaml
+
+# 音频基线（wav2vec2 特征 + 线性 SVM）
+python -m src.exp0_baseline.train_audio --config configs/exp0_baseline.yaml
+```
+
+模型首次运行会从 HuggingFace 下载（`bert-base-uncased`、`facebook/wav2vec2-base-960h`）。
+集群若访问 HF 慢，设置镜像：`export HF_ENDPOINT=https://hf-mirror.com`。
+
+输出：
+- 终端打印每个指标的 `mean±std`（跨 5 个 seed）+ 首个 seed 的 95% CI
+- 结果 JSON 写到 `outputs/exp0/text_baseline.json` 和 `audio_baseline.json`
+
+**这一步的数字就是我们的 baseline**，后面增广实验都要和它比。
+
+---
+
+## Step 4 · 跑 Exp1 文本增广（集群 Linux shell）
+
+三段式：生成 → 过滤 → 评估。
+
+### 4.1 配置 LLM 后端
+
+编辑 `configs/exp1_text_aug.yaml`：
+
+- **本地模型（推荐，4090 够）**：`backend: local`，`local_model: Qwen/Qwen2.5-7B-Instruct`
+- **API**：`backend: api`，并配好 API base/key（见 `generate.py` 对应分支）
+
+中文数据集需改两处：
+- `prompt` 里的语言相关字段
+- `filter.embed_model` 换成 `BAAI/bge-small-zh`（英文是 all-MiniLM-L6-v2）
+
+### 4.2 执行
+
+```bash
+python -m src.exp1_text_aug.generate --config configs/exp1_text_aug.yaml
+python -m src.exp1_text_aug.filter   --config configs/exp1_text_aug.yaml
+python -m src.exp1_text_aug.evaluate --config configs/exp1_text_aug.yaml
+```
+
+- `generate`：CoTAM 属性分解 + LSLP（label-preserved / label-switched）生成反事实文本
+- `filter`：嵌入相似度 + marker 分布 KS 检验 + self-BLEU 过滤（防"太干净"或"卡通化"）
+- `evaluate`：增广倍数扫描（1×/1.5×/2×/3×，**只在验证集选**），多种子 mean±std + RER + McNemar
+
+输出示例：
+```
+[factor=2.0]
+  accuracy : 0.8100 -> 0.8571 (RER +24.8%, 95%CI [0.771, 0.929])
+  McNemar  : b=3, c=7, p=0.3430 (不显著)
+```
+
+---
+
+## Step 5 · 读懂结果（避免踩坑）
+
+1. **别只看绝对准确率**：用 RER = 增益/(100−基线) 消除基线高低影响，才能跨方法比。
+2. **看 mean±std 和 CI**：测试集只有 48–71 人，单点 accuracy 可能是噪声（备忘 8.3 的教训）。
+3. **看 McNemar p 值**：p<0.05 才算显著；p 大说明"提升"可能是几个样本 flipping。
+4. **倍数别贪多**：文献普遍 2× 最佳，3× 以上常掉点（合成伪影）。
+
+具体量化方法见 `../认知下降数据增广研究备忘.md` 第 8.3 节。
+
+---
+
+## Step 6 ·（可选）用 tmux 挂长任务
+
+```bash
+bash scripts/run_exp0_tmux.sh
+tmux attach -t exp0          # 查看进度
+nvi                          # 监控 GPU
+```
+
+---
+
+## 现在的状态与下一步
+
+| 实验 | 状态 | 本手册对应 |
+|---|---|---|
+| 数据预处理 | ✅ 脚本已就绪 | Step 2 |
+| Exp0 文本/音频基线 | ✅ 已实现（多种子+持久化） | Step 3 |
+| Exp1 反事实文本增广 | ✅ 已实现 | Step 4 |
+| Exp2/3 语音轨（TTS 条件+停顿控制） | ⏳ 接口占位 | 待你确认后填 |
+
+**建议的复现顺序**：ADReSS 文本轨（Step 2→3→4）→ 确认 baseline 和增广增益可信 →
+再决定上 ADReSSo 音频轨和中文数据。
+
+复现中任何一步卡住，把终端输出发我，我按报错定位。

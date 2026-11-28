@@ -1,0 +1,33 @@
+# 路径配置
+#
+# 【数据纪律】真实数据只放集群 /work，本地仓库只存代码和 toy 自检输出。
+# 本配置刻意不为 local 提供 data_root —— 非 dry-run 的数据加载永远强制走
+# cluster.data_root（见 src/common/config.py:load_paths），从结构上杜绝
+# 把真实数据放到本地的可能。
+#
+# active: cluster = 在集群上跑（正常实验）
+# active: local   = 本机跑 dry-run 自检，输出写到本地 outputs/，不读写任何真实数据
+
+active: cluster
+
+local:  # 仅 dry-run 自检使用；不含 data_root
+  project_root: "C:/Users/gth15/WorkBuddy/2026-11-23-18-37-18/cognitive_decline_aug"
+  out_root: "C:/Users/gth15/WorkBuddy/2026-11-23-18-37-18/cognitive_decline_aug/outputs"
+
+cluster:
+  project_root: "/work/2026/guotianhang/cognitive_decline_aug"
+  data_root: "/work/2026/guotianhang/cognitive_decline_aug/data"
+  out_root: "/work/2026/guotianhang/cognitive_decline_aug/outputs"
+
+# 数据集相对 cluster.data_root 的目录名（数据放在集群上后按实际修改）
+datasets:
+  adress: "adress"
+  adresso: "adresso"
+  pitt: "pitt"
+  ncmmsc_ad: "ncmmsc_ad"
+  mecsd: "mecsd"
+
+# 数据上传说明（不走 frp 配额）：
+#   https://siat.dang.group/ -> siat/siat.dang.group -> 上传到 upload
+#   集群: cp /work/upload/<file> /work/2026/guotianhang/cognitive_decline_aug/data/raw/
+#   切勿把真实数据 scp 或复制到本地任何目录。

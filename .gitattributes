@@ -1,0 +1,21 @@
+# 统一换行符：避免 Windows 提交的 CRLF 让集群上的 bash 脚本报
+# "\r: command not found"
+* text=auto eol=lf
+
+# 显式锁定：shell 脚本必须是 LF
+*.sh   text eol=lf
+*.bash text eol=lf
+
+# Windows 批处理保持 CRLF（本机运行）
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+
+# 二进制文件不做换行转换
+*.wav       binary
+*.mp3       binary
+*.flac      binary
+*.pt        binary
+*.pth       binary
+*.bin       binary
+*.safetensors binary

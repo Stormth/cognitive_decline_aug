@@ -1,0 +1,39 @@
+# Exp1：CoTAM/LSLP 反事实文本增广
+dataset: adresso
+seed: 42
+
+generation:
+  # local: 集群本地 HF 推理；api: OpenAI 兼容接口
+  backend: "local"
+  local_model: "Qwen/Qwen2.5-7B-Instruct"
+  max_new_tokens: 220
+  temperature: 0.8
+  top_p: 0.95
+  # label_preserved : 同标签换表述（扩多样性）
+  # label_switched  : 同一组 atom，HC<->AD 风格互换（形成反事实最小对立对）
+  modes: ["label_preserved", "label_switched"]
+  severity_buckets: ["HC", "MCI", "AD"]   # 或用 MoCA/MMSE 分箱
+  aug_factor: 2.0                          # 1x/1.5x/2x/3x 扫描，验证集上选
+
+prompt:
+  use_cotam: true           # 属性分解->翻转计划->句子重建
+  marker_budget_per_100w:   # 每 100 词的标记预算（防止卡通化）
+    repetition: 2
+    fillers: 3
+    self_repair_fail: 1
+  forbid_stereotype: true
+
+filter:
+  embed_model: "sentence-transformers/all-MiniLM-L6-v2"   # 中文换 BAAI/bge-small-zh
+  min_similarity: 0.55     # 与真实转录的嵌入相似度下限
+  max_similarity: 0.98     # 过高=抄原文
+  marker_ks_p: 0.05        # marker 分布 KS 检验 p 值下限
+  max_self_bleu: 0.35
+  require_atom_preserve: true
+  clinical_sample_frac: 0.10   # 10% 送临床抽检
+
+eval:
+  seeds: [42, 43, 44, 45, 46]
+  augment_factors: [1.0, 1.5, 2.0, 3.0]
+  bootstrap: 2000
+  report: ["accuracy", "f1", "mcc", "auc", "rer", "ci", "mcnemar"]

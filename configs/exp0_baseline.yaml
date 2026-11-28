@@ -1,0 +1,30 @@
+# Exp0：复现 ADReSSo 文本/音频基线
+dataset: adresso            # adress / adresso / pitt / ncmmsc_ad / mecsd
+label_col: label            # 1=AD/ADRD, 0=HC；MCI 数据集用 3 类时改 num_classes
+text_col: transcript
+audio_col: audio_path
+speaker_col: speaker        # subject-disjoint 划分的关键字段
+
+split:
+  seed: 42
+  val_frac: 0.2
+  # 若有官方 train/test 划分文件，填其路径（CSV/JSONL，含 speaker 列）
+  official_split: null
+
+feature:
+  text_model: "bert-base-uncased"        # 中文换 "bert-base-chinese"
+  audio_model: "facebook/wav2vec2-base-960h"  # 或 "microsoft/wavlm-base-plus"
+  device: "cuda"
+  max_length: 128
+  batch_size: 16
+
+classifier:
+  type: "svm"               # svm / logreg
+  C: 1.0
+  kernel: "linear"
+
+eval:
+  seeds: [42, 43, 44, 45, 46]   # 5 个随机种子，报告 mean±std
+  bootstrap: 2000
+  ci: 0.95
+  metrics: ["accuracy", "f1", "mcc", "auc", "rer"]
