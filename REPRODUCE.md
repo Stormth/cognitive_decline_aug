@@ -45,26 +45,27 @@ ssh guotianhang@mu01                           # 登录跳板，再 ssh 到计�
 若 `Connection closed` → 浏览器打开 `https://frp.dang.group:55310/`
 （密码 `cca.cca`）重新认证。院内直连可跳过 frp：mu01 `10.10.17.200`。
 
-### 1.2 传代码（只传代码，不传数据）
+### 1.2 在集群上拉取代码（推荐，已建公开仓库）
 
-代码是小文本文件，可以走 scp/sftp（**数据绝不能走 scp**，见 Step 2）。
+代码已托管在 GitHub：**https://github.com/Stormth/cognitive_decline_aug**
 
-**注意当前目录**：如果你已经在 `cognitive_decline_aug` 目录里（Step 0 自检后就是），
-下面两条二选一：
+在集群上执行：
 
-```powershell
-# 方式 A：退回父目录，传整个文件夹（推荐，集群上目录名保持 cognitive_decline_aug）
-cd ..
-scp -r cognitive_decline_aug guotianhang@mu01:/work/2026/guotianhang/
-
-# 方式 B：留在项目目录，把当前目录内容传过去（注意末尾 ./ 和目标路径）
-scp -r ./ guotianhang@mu01:/work/2026/guotianhang/cognitive_decline_aug/
+```bash
+mkdir -p /work/2026/guotianhang
+cd /work/2026/guotianhang
+git clone https://github.com/Stormth/cognitive_decline_aug.git
+cd cognitive_decline_aug
 ```
 
-> 若报 `No such file or directory`，就是路径写错了——先 `pwd` 看当前在哪。
-> 也可临时清掉本机 toy 输出再传：`Remove-Item -Recurse -Force outputs\exp1\*_toy.jsonl`。
+公开仓库，无需认证。后续本机改了代码：本机 `git push`，集群 `git pull` 即可同步。
 
-或用 FileZilla / WinSCP 图形化上传整个 `cognitive_decline_aug/` 文件夹。
+> 集群若访问 GitHub 慢/失败，可设代理或改用镜像；实在不行再用备选方式：
+> 本机 `scp -r cognitive_decline_aug guotianhang@mu01:/work/2026/guotianhang/`
+> （**只传代码，数据绝不走 scp**）。
+>
+> 注意：仓库不含 `data/` 和 `outputs/`（已 gitignore），clone 后这两个目录不存在，
+> 属正常——Step 2 会创建 `data/raw`，代码运行时会自动创建 `outputs/`。
 
 ### 1.3 集群上装依赖
 
@@ -91,8 +92,12 @@ bash scripts/setup_cluster_env.sh     # 在已有 Pytorch_for_LDBH 上补装依�
 
 - DementiaBank（TalkBank）需申请账号：https://dementia.talkbank.org/access/
 - 申请通过后下载 ADReSS / ADReSSo 数据包
-- **大文件走网盘**：`https://siat.dang.group/` → 上传到 `upload` → 集群上
-  `cp /work/upload/<file> /work/2026/guotianhang/cognitive_decline_aug/data/raw/`
+- **大文件走网盘**：`https://siat.dang.group/` → 上传到 `upload` → 集群上先建目录再拷：
+  ```bash
+  mkdir -p /work/2026/guotianhang/cognitive_decline_aug/data/raw
+  cp /work/upload/<file> /work/2026/guotianhang/cognitive_decline_aug/data/raw/
+  cd data/raw && tar -xf <file>    # 按实际压缩格式解压
+  ```
 - **不要 scp**（frp 只有 24Mbps、月配额 150G），更不要下载到本地
 
 假设解压后结构（实际可能略有差异，脚本会自适应探测）：

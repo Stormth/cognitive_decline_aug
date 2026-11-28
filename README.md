@@ -2,6 +2,9 @@
 
 面向老年人认知下降（MCI/AD）检测的可控数据增广复现框架。配套文档：`../认知下降数据增广研究备忘.md`。
 
+仓库：**https://github.com/Stormth/cognitive_decline_aug**
+集群拉取：`git clone https://github.com/Stormth/cognitive_decline_aug.git`
+
 > **怎么复现？** 看 [`REPRODUCE.md`](REPRODUCE.md) —— 从数据准备到跑出 Exp0/Exp1 结果的 6 步手册。
 
 > **数据纪律：真实数据只放集群 `/work/2026/guotianhang/cognitive_decline_aug/data/`。**
