@@ -15,6 +15,7 @@ from ..common.config import load_exp, load_paths
 from ..common.splits import assert_no_speaker_leak, resolve_official, subject_disjoint_indices
 from ..common.metrics import bin_metrics, bootstrap_ci, reg_metrics
 from ..common.feature_cache import audio_items, cached_matrix
+from ..common.small_sample import tuned_fit_predict
 from ..data.dataset import load_records
 
 
@@ -127,6 +128,8 @@ def main(args):
     print(f"全量样本={len(recs)}  device={device}")
 
     kind = getattr(args, "audio_feat", None) or cfg["feature"].get("audio_feat", "w2v")
+    _t = getattr(args, "tune", "auto")
+    tune = (kind != "w2v") if _t == "auto" else (_t == "on")
     from ..data.acoustic_features import extract_temporal_features
     if dry:
         rng = np.random.default_rng(42)
@@ -169,6 +172,8 @@ def main(args):
         tag = "" if target == "label" else f"_{target}"
         if kind != "w2v":
             tag += f"_{kind}"
+        if tune:
+            tag += "_tuned"
         name = (f"audio_baseline{tag}.json" if cfg["dataset"] == default_ds
                 else f"audio_baseline_{cfg['dataset']}{tag}.json")
         out = paths["out_root"] / "exp0" / name
@@ -190,8 +195,13 @@ def main(args):
         else:
             tr_idx, ev_idx = subject_disjoint_indices(speakers, cfg["split"].get("val_frac", 0.2), 42)
             ev_name = "val"
-        model = _make_reg(kind, 1.0).fit(X[tr_idx], y[tr_idx])
-        pred = model.predict(X[ev_idx])
+        if tune:
+            pred, _, tinfo = tuned_fit_predict(
+                X[tr_idx], y[tr_idx], X[ev_idx],
+                [speakers[i] for i in tr_idx], task="reg")
+        else:
+            pred = _make_reg(kind, 1.0).fit(X[tr_idx], y[tr_idx]).predict(X[ev_idx])
+            tinfo = None
         m = reg_metrics(y[ev_idx], pred)
         base_mae = float(np.mean(np.abs(y[ev_idx] - y[tr_idx].mean())))
         print(f"[Exp0 audio MoCA | {ev_name}] train={len(tr_idx)} eval={len(ev_idx)}")
@@ -202,14 +212,26 @@ def main(args):
         print(f"  均值基线 MAE: {base_mae:.4f}")
         summary["_split"] = {"mode": "official" if off is not None else "seed-random",
                              "eval": ev_name, "n_train": len(tr_idx), "n_eval": len(ev_idx)}
+        if tinfo:
+            summary["_tune"] = tinfo
         save(summary)
         return
 
     if off is not None:
         tr_idx, ev_idx, ev_name = off
-        clf = _make_clf(kind, cfg["classifier"]["C"]).fit(X[tr_idx], y[tr_idx])
-        pred = clf.predict(X[ev_idx])
-        prob = clf.decision_function(X[ev_idx]) if cfg.get("num_classes", 2) <= 2 else None
+        if tune:
+            pred, prob, tinfo = tuned_fit_predict(
+                X[tr_idx], y[tr_idx], X[ev_idx],
+                [speakers[i] for i in tr_idx], task="clf")
+            if prob is not None and prob.shape[1] != 2:
+                prob = None
+            elif prob is not None:
+                prob = prob[:, 1]
+        else:
+            clf = _make_clf(kind, cfg["classifier"]["C"]).fit(X[tr_idx], y[tr_idx])
+            pred = clf.predict(X[ev_idx])
+            prob = clf.decision_function(X[ev_idx]) if cfg.get("num_classes", 2) <= 2 else None
+            tinfo = None
         m = bin_metrics(y[ev_idx], pred, prob)
         print(f"[Exp0 audio | 官方划分] train={len(tr_idx)} {ev_name}={len(ev_idx)}")
         summary = {k: {"mean": float(v), "std": 0.0} for k, v in m.items()}
@@ -220,6 +242,8 @@ def main(args):
         summary["accuracy_ci"] = [lo, hi]
         summary["_split"] = {"mode": "official", "eval": ev_name,
                              "n_train": len(tr_idx), "n_eval": len(ev_idx)}
+        if tinfo:
+            summary["_tune"] = tinfo
         print(f"  accuracy 95%CI: [{lo:.3f}, {hi:.3f}]")
         save(summary)
         return
@@ -271,5 +295,8 @@ if __name__ == "__main__":
     ap.add_argument("--audio-feat", default=None,
                     help="w2v(均值池化,旧行为)/w2v_stat(均值+标准差)/"
                          "temporal(停顿语速F0)/both(拼接)")
+    ap.add_argument("--max-iter", type=int, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--tune", default="auto", choices=["auto", "on", "off"],
+                    help="训练集内层CV选(标准化/k/C)；auto=非w2v口径默认开")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())
