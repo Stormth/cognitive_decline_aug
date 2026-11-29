@@ -39,9 +39,11 @@ def build_clf(spec):
     from sklearn.svm import LinearSVC
     from sklearn.linear_model import LogisticRegression
     t = spec.get("type", "svm")
+    # max_iter 默认 1000 在 768 维 BERT 特征上常不收敛（Liblinear 会报
+    # ConvergenceWarning 且结果随 seed 抖动），这里固定到 5000。
     if t == "svm":
-        return LinearSVC(C=spec.get("C", 1.0), dual=True)
-    return LogisticRegression(C=spec.get("C", 1.0), max_iter=1000, dual=False)
+        return LinearSVC(C=spec.get("C", 1.0), dual=True, max_iter=5000)
+    return LogisticRegression(C=spec.get("C", 1.0), max_iter=5000, dual=False)
 
 
 def main(args):

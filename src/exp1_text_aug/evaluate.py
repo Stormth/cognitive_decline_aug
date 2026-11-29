@@ -23,7 +23,7 @@ def train_eval(train, val, seed):
     Xva = vec.transform([r["transcript"] for r in val])
     ytr = np.array([r["label"] for r in train])
     yva = np.array([r["label"] for r in val])
-    clf = LinearSVC(C=1.0, random_state=seed, dual=True).fit(Xtr, ytr)
+    clf = LinearSVC(C=1.0, random_state=seed, dual=True, max_iter=5000).fit(Xtr, ytr)
     pred = clf.predict(Xva)
     return yva, pred
 

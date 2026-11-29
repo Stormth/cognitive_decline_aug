@@ -71,11 +71,22 @@ cd cognitive_decline_aug
 
 ```bash
 cd /work/2026/guotianhang/cognitive_decline_aug
-bash scripts/setup_cluster_env.sh     # 在已有 Pytorch_for_LDBH 上补装依赖 + 验证 GPU
+bash scripts/setup_cluster_env.sh     # 加载环境 + 补装依赖 + 验证导入与 GPU
 ```
+
+所有脚本统一 `source scripts/cluster_env.sh`，它固化了三个**实测踩过的坑**：
+
+| 坑 | 现象 | 已固化处理 |
+|---|---|---|
+| `~/.local` 里有另一套 torch/torchvision | `RuntimeError: operator torchvision::nms does not exist`，一 import transformers 就崩 | `export PYTHONNOUSERSITE=1` |
+| 环境不在 conda 默认扫描路径 | `EnvironmentNameNotFound: Pytorch_for_LDBH`（实际在 `/work/.../.conda/envs/`） | 按绝对路径 `conda activate`，带候选目录兜底 |
+| huggingface.co 被墙 | 模型下载卡死/超时 | `HF_ENDPOINT=https://hf-mirror.com`、`HF_HOME=/work/.../.cache/huggingface` |
 
 确认路径配置：`configs/paths.yaml` 的 `active: cluster`，`cluster.data_root` 指向
 `/work/2026/guotianhang/cognitive_decline_aug/data`。
+
+> `torchaudio` 用 `--no-deps` 安装（环境里的 torch 是 2.13.0，直接装会把 torch 顶掉）。
+> 只有音频轨需要它，文本轨缺了也能跑。
 
 ---
 
@@ -143,6 +154,34 @@ subject-disjoint 随机划分。若要复现官方 train/test 数字：
 
 - 把 `split.official_split` 填成 `data/processed/<dataset>/official_split.jsonl` 的绝对路径
 - 代码会按官方 train/val/test 分组（见 `src/common/splits.py:apply_official_split`）
+
+### 2.4 没有授权数据时：先用公开转录跑通文本轨（可选，但推荐先做）
+
+TalkBank 审批要等，但这期间可以先把**文本轨全链路**在真实转录上跑通，
+把代码 bug 提前暴露。HF 镜像上有一份 498 条 Cookie Theft 转录
+（`dementia` 256 / `control` 242，中位 100 词），结构与 Pitt 那批 500 样本一致：
+
+```bash
+# 集群上（hf-mirror 可达，huggingface.co 不可达）
+mkdir -p data/raw/public
+curl -sL -o data/raw/public/cookie_theft_498.json \
+  "https://hf-mirror.com/datasets/MearaHe/dementiabank/resolve/main/Updated_Formatted_Dataset.json"
+
+python -m src.data.import_transcripts \
+  --src data/raw/public/cookie_theft_498.json \
+  --name pitt_public --val-frac 0.2 --seed 42
+
+python -m src.exp0_baseline.train_text --dataset pitt_public
+```
+
+> ⚠️ **这份数据没有 speaker ID、没有音频**，脚本会把每条样本当作独立说话人，
+> 因此**无法保证 subject-disjoint**，结果只能用于验证"代码链路是否通"，
+> 不能写进论文。正式数字必须用 TalkBank 授权的 ADReSS / ADReSSo / Pitt。
+> 该限制会由脚本自动写进 `data/processed/<name>/manifest.json`。
+
+已验证的参考值（BERT-base + 线性 SVM，5 seed，399/99 划分）：
+`acc 0.750±0.043 / f1 0.764±0.037 / mcc 0.500±0.091 / auc 0.837±0.031`。
+你跑出来应该在同一量级；差太远说明特征或划分出了问题。
 
 ---
 

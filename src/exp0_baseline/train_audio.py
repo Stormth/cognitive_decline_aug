@@ -71,7 +71,7 @@ def main(args):
         va_sp = {speakers[i] for i in va_idx}
         assert_no_speaker_leak([{"speaker": s} for s in tr_sp],
                                [{"speaker": s} for s in va_sp], "speaker")
-        clf = LinearSVC(C=cfg["classifier"]["C"], dual=True).fit(X[tr_idx], y[tr_idx])
+        clf = LinearSVC(C=cfg["classifier"]["C"], dual=True, max_iter=5000).fit(X[tr_idx], y[tr_idx])
         pred = clf.predict(X[va_idx])
         m = bin_metrics(y[va_idx], pred)
         for k in all_metrics:

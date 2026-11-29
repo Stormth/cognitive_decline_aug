@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# 集群上 ~/.local 有另一套 torch/torchvision，会遮住 conda 环境的 torch
+export PYTHONNOUSERSITE=1
+
 # 仓库完整性：防止 .gitignore 误伤源码
 # （曾因 ".gitignore" 里的 "data/" 规则把 src/data/ 整个代码包漏在仓库外）
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
