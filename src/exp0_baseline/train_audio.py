@@ -13,7 +13,7 @@ import numpy as np
 
 from ..common.config import load_exp, load_paths
 from ..common.splits import assert_no_speaker_leak, resolve_official, subject_disjoint_indices
-from ..common.metrics import bin_metrics, bootstrap_ci
+from ..common.metrics import bin_metrics, bootstrap_ci, reg_metrics
 from ..data.dataset import load_records
 
 
@@ -71,7 +71,14 @@ def main(args):
         device = "cuda" if torch.cuda.is_available() and device == "cuda" else "cpu"
 
     recs = load_records(cfg["dataset"], dry_run=dry)
-    y = np.array([r["label"] for r in recs])
+    target = getattr(args, "target", None) or cfg.get("target", "label")
+    if target == "moca":
+        recs = [r for r in recs if r.get("moca") is not None]
+        y = np.array([float(r["moca"]) for r in recs])
+    elif target == "binary":
+        y = np.array([int(r.get("label_bin", 0 if r["label"] == 0 else 1)) for r in recs])
+    else:
+        y = np.array([r["label"] for r in recs])
     speakers = [r[cfg.get("speaker_col", "speaker")] for r in recs]
     print(f"全量样本={len(recs)}  device={device}")
 
@@ -90,15 +97,42 @@ def main(args):
             return
         paths = load_paths()
         default_ds = load_exp("exp0_baseline")["dataset"]
-        name = "audio_baseline.json" if cfg["dataset"] == default_ds else f"audio_baseline_{cfg['dataset']}.json"
+        tag = "" if target == "label" else f"_{target}"
+        name = (f"audio_baseline{tag}.json" if cfg["dataset"] == default_ds
+                else f"audio_baseline_{cfg['dataset']}{tag}.json")
         out = paths["out_root"] / "exp0" / name
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps({"config": cfg["feature"], "dataset": cfg["dataset"],
-                                   "n_samples": len(recs), "metrics": summary},
+                                   "target": target, "n_samples": len(recs),
+                                   "metrics": summary},
                                   ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"结果已写入 {out}")
 
     off = resolve_official(cfg, args.official_split, recs, dataset=cfg["dataset"])
+
+    # ---- MoCA 连续回归（Ridge on wav2vec2 均值池化特征）----
+    if target == "moca":
+        from sklearn.linear_model import Ridge
+        if off is not None:
+            tr_idx, ev_idx, ev_name = off
+        else:
+            tr_idx, ev_idx = subject_disjoint_indices(speakers, cfg["split"].get("val_frac", 0.2), 42)
+            ev_name = "val"
+        model = Ridge(alpha=1.0).fit(X[tr_idx], y[tr_idx])
+        pred = model.predict(X[ev_idx])
+        m = reg_metrics(y[ev_idx], pred)
+        base_mae = float(np.mean(np.abs(y[ev_idx] - y[tr_idx].mean())))
+        print(f"[Exp0 audio MoCA | {ev_name}] train={len(tr_idx)} eval={len(ev_idx)}")
+        summary = {k: {"mean": float(v), "std": 0.0} for k, v in m.items()}
+        for k, v in m.items():
+            print(f"  {k:9s}: {v:.4f}")
+        summary["mae_of_mean_baseline"] = {"mean": base_mae, "std": 0.0}
+        print(f"  均值基线 MAE: {base_mae:.4f}")
+        summary["_split"] = {"mode": "official" if off is not None else "seed-random",
+                             "eval": ev_name, "n_train": len(tr_idx), "n_eval": len(ev_idx)}
+        save(summary)
+        return
+
     if off is not None:
         tr_idx, ev_idx, ev_name = off
         clf = LinearSVC(C=cfg["classifier"]["C"], dual=True, max_iter=5000).fit(X[tr_idx], y[tr_idx])
@@ -160,5 +194,7 @@ if __name__ == "__main__":
     ap.add_argument("--official-split", default=None,
                     help="官方划分 jsonl 路径；传 auto 用 data_root/processed/<dataset>/official_split.jsonl")
     ap.add_argument("--audio-model", default=None, help="覆盖 configs 里的 audio_model")
+    ap.add_argument("--target", default=None,
+                    help="label(默认)/binary(正常 vs 受损)/moca(连续回归)")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())
