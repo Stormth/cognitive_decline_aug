@@ -16,6 +16,7 @@ import numpy as np
 from ..common.config import load_exp, load_paths
 from ..common.splits import assert_no_speaker_leak, resolve_official, subject_disjoint_indices
 from ..common.metrics import bin_metrics, bootstrap_ci, reg_metrics
+from ..common.feature_cache import cached_matrix, text_items
 from ..data.dataset import load_records
 
 
@@ -62,11 +63,14 @@ def main(args):
         device = "cuda" if torch.cuda.is_available() and device == "cuda" else "cpu"
 
     # 全量加载（真实数据只从集群 data_root 读）
-    recs = load_records(cfg["dataset"], dry_run=dry)
+    recs_all = load_records(cfg["dataset"], dry_run=dry)
     target = getattr(args, "target", None) or cfg.get("target", "label")
+    # 特征在**全量**记录上算一次并缓存，再按 target 取子集：
+    # 这样三类/二类/MoCA 三个实验共用同一份缓存，不会各算一遍。
+    keep = [i for i, r in enumerate(recs_all)
+            if target != "moca" or r.get("moca") is not None]
+    recs = [recs_all[i] for i in keep]
     if target == "moca":
-        # MoCA 连续严重度：只有带评分的样本参与（TJU-AD 1383/1432 条有分）
-        recs = [r for r in recs if r.get("moca") is not None]
         y = np.array([float(r["moca"]) for r in recs])
     elif target == "binary":
         y = np.array([int(r.get("label_bin", 0 if r["label"] == 0 else 1)) for r in recs])
@@ -79,11 +83,15 @@ def main(args):
     if dry:
         from sklearn.feature_extraction.text import HashingVectorizer
         vec = HashingVectorizer(n_features=256, alternate_sign=False)
-        X = vec.transform([r["transcript"] for r in recs]).toarray()
+        X = vec.transform([r["transcript"] for r in recs_all]).toarray()[keep]
     else:
-        X = extract_text_features([r["transcript"] for r in recs],
-                                  feat_cfg["text_model"], device,
-                                  feat_cfg["max_length"], feat_cfg["batch_size"])
+        X_full = cached_matrix("text", cfg["dataset"], feat_cfg["text_model"],
+                               text_items(recs_all, feat_cfg["max_length"]),
+                               lambda: extract_text_features([r["transcript"] for r in recs_all],
+                                                             feat_cfg["text_model"], device,
+                                                             feat_cfg["max_length"],
+                                                             feat_cfg["batch_size"]))
+        X = X_full[keep]
 
     def save(summary):
         if dry:

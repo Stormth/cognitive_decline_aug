@@ -14,6 +14,7 @@ import numpy as np
 from ..common.config import load_exp, load_paths
 from ..common.splits import assert_no_speaker_leak, resolve_official, subject_disjoint_indices
 from ..common.metrics import bin_metrics, bootstrap_ci, reg_metrics
+from ..common.feature_cache import audio_items, cached_matrix
 from ..data.dataset import load_records
 
 
@@ -70,10 +71,13 @@ def main(args):
         import torch
         device = "cuda" if torch.cuda.is_available() and device == "cuda" else "cpu"
 
-    recs = load_records(cfg["dataset"], dry_run=dry)
+    recs_all = load_records(cfg["dataset"], dry_run=dry)
     target = getattr(args, "target", None) or cfg.get("target", "label")
+    # 同上：特征在全量上算一次并缓存，三个 target 共用
+    keep = [i for i, r in enumerate(recs_all)
+            if target != "moca" or r.get("moca") is not None]
+    recs = [recs_all[i] for i in keep]
     if target == "moca":
-        recs = [r for r in recs if r.get("moca") is not None]
         y = np.array([float(r["moca"]) for r in recs])
     elif target == "binary":
         y = np.array([int(r.get("label_bin", 0 if r["label"] == 0 else 1)) for r in recs])
@@ -84,11 +88,15 @@ def main(args):
 
     if dry:
         rng = np.random.default_rng(42)
-        X = rng.normal(size=(len(recs), 64))
-        X[:, 0] += y * 0.8  # 注入微弱标签信号
+        X_all = rng.normal(size=(len(recs_all), 64))
+        X_all[:, 0] += np.array([r["label"] for r in recs_all]) * 0.8  # 注入微弱标签信号
+        X = X_all[keep]
     else:
-        X = extract_audio_features([r["audio_path"] for r in recs],
-                                   feat_cfg["audio_model"], device)
+        X_full = cached_matrix("audio", cfg["dataset"], feat_cfg["audio_model"],
+                               audio_items(recs_all),
+                               lambda: extract_audio_features([r["audio_path"] for r in recs_all],
+                                                              feat_cfg["audio_model"], device))
+        X = X_full[keep]
 
     from sklearn.svm import LinearSVC
 
