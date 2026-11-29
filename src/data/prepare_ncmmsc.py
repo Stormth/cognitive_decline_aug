@@ -46,8 +46,11 @@ SPLIT_DIRS = (("train", "train"), ("test_have_label", "test"))
 
 
 def parse_stem(stem):
-    """`AD_F_030807_001` -> dict；不合规返回 None。"""
-    m = re.match(r"^(HC|MCI|AD)_([MF])_(\d+)_(\d+)$", stem.strip(), flags=re.I)
+    """`AD_F_030807_001` -> dict；不合规返回 None。
+
+    少量文件把试次前的下划线写成连字符（`MCI_M_061901-002.wav`），一并接受。
+    """
+    m = re.match(r"^(HC|MCI|AD)_([MF])_(\d+)[-_](\d+)$", stem.strip(), flags=re.I)
     if not m:
         return None
     return {
