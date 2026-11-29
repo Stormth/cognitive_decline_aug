@@ -15,7 +15,7 @@ import numpy as np
 
 from ..common.config import load_exp, load_paths
 from ..common.splits import assert_no_speaker_leak, resolve_official, subject_disjoint_indices
-from ..common.metrics import bin_metrics, bootstrap_ci
+from ..common.metrics import bin_metrics, bootstrap_ci, reg_metrics
 from ..data.dataset import load_records
 
 
@@ -63,7 +63,15 @@ def main(args):
 
     # 全量加载（真实数据只从集群 data_root 读）
     recs = load_records(cfg["dataset"], dry_run=dry)
-    y = np.array([r["label"] for r in recs])
+    target = getattr(args, "target", None) or cfg.get("target", "label")
+    if target == "moca":
+        # MoCA 连续严重度：只有带评分的样本参与（TJU-AD 1383/1432 条有分）
+        recs = [r for r in recs if r.get("moca") is not None]
+        y = np.array([float(r["moca"]) for r in recs])
+    elif target == "binary":
+        y = np.array([int(r.get("label_bin", 0 if r["label"] == 0 else 1)) for r in recs])
+    else:
+        y = np.array([r["label"] for r in recs])
     speakers = [r[cfg.get("speaker_col", "speaker")] for r in recs]
     print(f"全量样本={len(recs)}  device={device}")
 
@@ -82,13 +90,42 @@ def main(args):
             return
         paths = load_paths()
         default_ds = load_exp("exp0_baseline")["dataset"]
-        name = "text_baseline.json" if cfg["dataset"] == default_ds else f"text_baseline_{cfg['dataset']}.json"
+        tag = "" if target == "label" else f"_{target}"
+        name = (f"text_baseline{tag}.json" if cfg["dataset"] == default_ds
+                else f"text_baseline_{cfg['dataset']}{tag}.json")
         out = paths["out_root"] / "exp0" / name
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps({"config": cfg["feature"], "dataset": cfg["dataset"],
-                                   "n_samples": len(recs), "metrics": summary},
+                                   "target": target, "n_samples": len(recs),
+                                   "metrics": summary},
                                   ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"结果已写入 {out}")
+
+    # ---- 路线 0：MoCA 连续回归（Ridge，线性探针）----
+    if target == "moca":
+        from sklearn.linear_model import Ridge
+        off = resolve_official(cfg, args.official_split, recs, dataset=cfg["dataset"])
+        if off is not None:
+            tr_idx, ev_idx, ev_name = off
+        else:
+            tr_idx, ev_idx = subject_disjoint_indices(speakers, cfg["split"].get("val_frac", 0.2), 42)
+            ev_name = "val"
+        model = Ridge(alpha=float(getattr(args, "alpha", None) or 1.0)).fit(X[tr_idx], y[tr_idx])
+        pred = model.predict(X[ev_idx])
+        m = reg_metrics(y[ev_idx], pred)
+        print(f"[Exp0 MoCA | {ev_name}] train={len(tr_idx)} eval={len(ev_idx)} "
+              f"y_mean={y[ev_idx].mean():.1f}")
+        summary = {k: {"mean": float(v), "std": 0.0} for k, v in m.items()}
+        for k, v in m.items():
+            print(f"  {k:9s}: {v:.4f}")
+        # 基线参照：永远预测训练集均值时的 MAE（衡量模型是否真的学到东西）
+        base_mae = float(np.mean(np.abs(y[ev_idx] - y[tr_idx].mean())))
+        summary["mae_of_mean_baseline"] = {"mean": base_mae, "std": 0.0}
+        print(f"  均值基线 MAE: {base_mae:.4f}（模型必须显著低于它才算有效）")
+        summary["_split"] = {"mode": "official" if off is not None else "seed-random",
+                             "eval": ev_name, "n_train": len(tr_idx), "n_eval": len(ev_idx)}
+        save(summary)
+        return
 
     # ---- 路线 1：有官方划分 -> 固定 train/test，只评一次 ----
     off = resolve_official(cfg, args.official_split, recs, dataset=cfg["dataset"])
@@ -159,6 +196,9 @@ if __name__ == "__main__":
     ap.add_argument("--dataset", default=None)
     ap.add_argument("--official-split", default=None,
                     help="官方划分 jsonl 路径；传 auto 用 data_root/processed/<dataset>/official_split.jsonl")
+    ap.add_argument("--target", default=None,
+                    help="label(默认)/binary(正常 vs 受损)/moca(连续回归)")
+    ap.add_argument("--alpha", type=float, default=None, help="Ridge 正则强度（moca 目标）")
     ap.add_argument("--text-model", default=None, help="覆盖 configs 里的 text_model，如 bert-base-chinese")
     ap.add_argument("--max-length", type=int, default=None)
     ap.add_argument("--dry-run", action="store_true")

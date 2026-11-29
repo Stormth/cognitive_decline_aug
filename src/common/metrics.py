@@ -29,6 +29,20 @@ def bin_metrics(y_true, y_pred, y_prob=None, average=None):
     return out
 
 
+def reg_metrics(y_true, y_pred):
+    """回归指标：MoCA 连续严重度预测用。MAE/RMSE 是临床可解释量，Spearman 看序关系。"""
+    y_true = np.asarray(y_true, dtype=float)
+    y_pred = np.asarray(y_pred, dtype=float)
+    err = y_pred - y_true
+    out = {
+        "mae": float(np.mean(np.abs(err))),
+        "rmse": float(np.sqrt(np.mean(err ** 2))),
+        "pearson": float(np.corrcoef(y_true, y_pred)[0, 1]) if np.std(y_pred) > 0 else 0.0,
+        "spearman": float(stats.spearmanr(y_true, y_pred).statistic),
+    }
+    return out
+
+
 def rer(baseline, augmented):
     """相对错误率下降 (%)。baseline/augmented 用 0-1 或 0-100 均可，返回百分点%."""
     b, a = float(baseline), float(augmented)

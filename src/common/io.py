@@ -44,6 +44,9 @@ def make_toy_records(n=60, seed=42):
             "sample_id": f"s{i:04d}",
             "speaker": speaker,
             "label": label,
+            "label_bin": label,
+            # 造一个与标签同向的 MoCA（正常 26-30，异常 6-25），供回归分支自检
+            "moca": float(rng.uniform(26, 30) if label == 0 else rng.uniform(6, 25)),
             "transcript": text,
             "audio_path": None,
         })
