@@ -83,10 +83,14 @@ def _vad(y, sr):
     rms = librosa.feature.rms(y=y, frame_length=frame_length, hop_length=hop,
                               center=True)[0]
     db = 20.0 * np.log10(rms + 1e-10)
-    floor = float(np.percentile(db, 10))
-    peak = float(np.percentile(db, 95))
-    # 双约束：既要在噪声底之上，又不能低于峰值太多（防止把噪声当语音）
-    thr = max(floor + 6.0, peak - 32.0)
+    p10 = float(np.percentile(db, 10))
+    p95 = float(np.percentile(db, 95))
+    # 阈值按**本文件自身动态范围**取 35%，并夹在 [5,12] dB。
+    # 固定 dB 阈值在不同录音条件下会系统性误判：TJU-AD 的 SNR 从 22 dB 到 71 dB
+    # 都有，用 peak-32dB 这种绝对规则会把安静录音整条判成静音（实测 speech_ratio
+    # 从 0.47 掉到 0.10）。相对规则在同批数据上稳定落在 0.2~0.8。
+    rng = p95 - p10
+    thr = p10 + float(np.clip(0.35 * rng, 5.0, 12.0))
     voiced = db > thr
     if voiced.size >= 5:  # 中值滤波去毛刺（50ms 窗）
         from scipy.ndimage import median_filter
@@ -120,9 +124,10 @@ def extract_one(path, transcript=None, sr=16000):
     frame_s = hop_s
 
     runs = _runs(voiced)
-    # 丢掉 <80ms 的碎片，合并 <120ms 的空隙
+    # 丢掉 <80ms 的碎片；合并 <150ms 的空隙 —— 之后剩下的空隙统一定义为"停顿"
+    # （150ms 是语音学里区分塞音闭塞与真实停顿的常用下界）
     runs = [(s, e) for s, e in runs if (e - s) * frame_s >= 0.08]
-    runs = _merge_runs(runs, int(0.12 / frame_s))
+    runs = _merge_runs(runs, int(0.15 / frame_s))
 
     f = {}
     f["dur_total"] = dur
