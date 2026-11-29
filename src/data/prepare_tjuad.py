@@ -47,6 +47,22 @@ def _read_csv(path):
         return list(csv.DictReader(f))
 
 
+def _resolve_raw(raw_dir, data_root):
+    """容错：raw/tjuad、data/raw/tjuad、绝对路径都能解析到同一处。
+
+    有人习惯写 data/raw/xxx（相对仓库根），有人写 raw/xxx（相对 data_root），
+    这里按"哪个存在用哪个"的顺序兜住，避免拼出 data/data/raw/xxx。
+    """
+    p = Path(raw_dir)
+    if p.is_absolute():
+        return p
+    data_root = Path(data_root)
+    for cand in (data_root / p, data_root / "raw" / p.name, Path.cwd() / p):
+        if cand.exists():
+            return cand
+    return data_root / p
+
+
 def _f(x):
     x = (x or "").strip()
     if not x:
@@ -187,9 +203,8 @@ def main(args):
 
     from ..common.config import load_paths
     paths = load_paths()
-    raw = Path(args.raw_dir)
-    if not raw.is_absolute():
-        raw = paths["data_root"] / raw
+    raw = _resolve_raw(args.raw_dir, paths["data_root"])
+    print(f"raw_dir -> {raw}")
 
     for t in tasks:
         records, _, dropped = build_index(raw, tasks=[t])
