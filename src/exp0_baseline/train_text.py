@@ -46,6 +46,33 @@ def build_clf(spec):
     return LogisticRegression(C=spec.get("C", 1.0), max_iter=5000, dual=False)
 
 
+def resolve_official(cfg, cli_path, recs):
+    """解析官方划分。返回 (train_idx, eval_idx, eval_name) 或 None。
+
+    `--official-split auto` 表示用 data_root/processed/<dataset>/official_split.jsonl。
+    有官方划分时，seed 循环没有意义（划分固定），只评一次并给 bootstrap CI。
+    """
+    from pathlib import Path
+    spec = cli_path or cfg["split"].get("official_split")
+    if not spec:
+        return None
+    if str(spec).lower() == "auto":
+        spec = load_paths()["data_root"] / "processed" / cfg["dataset"] / "official_split.jsonl"
+    p = Path(spec)
+    if not p.exists():
+        print(f"[warn] 官方划分文件不存在：{p}，退回按 seed 的 subject-disjoint 划分")
+        return None
+    from ..common.splits import apply_official_split, load_official_split
+    parts = apply_official_split(recs, load_official_split(p))
+    ids = {r["sample_id"]: i for i, r in enumerate(recs)}
+    if not parts["train"]:
+        return None
+    ev_name = "test" if parts["test"] else "val"
+    ev = parts["test"] or parts["val"]
+    return ([ids[r["sample_id"]] for r in parts["train"]],
+            [ids[r["sample_id"]] for r in ev], ev_name)
+
+
 def main(args):
     cfg = load_exp("exp0_baseline")
     if args.dataset:
@@ -73,6 +100,43 @@ def main(args):
                                   feat_cfg["text_model"], device,
                                   feat_cfg["max_length"], feat_cfg["batch_size"])
 
+    def save(summary):
+        if dry:
+            return
+        paths = load_paths()
+        default_ds = load_exp("exp0_baseline")["dataset"]
+        name = "text_baseline.json" if cfg["dataset"] == default_ds else f"text_baseline_{cfg['dataset']}.json"
+        out = paths["out_root"] / "exp0" / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"config": cfg["feature"], "dataset": cfg["dataset"],
+                                   "n_samples": len(recs), "metrics": summary},
+                                  ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"结果已写入 {out}")
+
+    # ---- 路线 1：有官方划分 -> 固定 train/test，只评一次 ----
+    off = resolve_official(cfg, args.official_split, recs)
+    if off is not None:
+        tr_idx, ev_idx, ev_name = off
+        clf = build_clf(cfg["classifier"]).fit(X[tr_idx], y[tr_idx])
+        pred = clf.predict(X[ev_idx])
+        prob = clf.decision_function(X[ev_idx]) if hasattr(clf, "decision_function") else None
+        m = bin_metrics(y[ev_idx], pred, prob)
+        print(f"[Exp0 text | 官方划分] train={len(tr_idx)} {ev_name}={len(ev_idx)} "
+              f"类别={sorted(set(y.tolist()))}")
+        summary = {}
+        for k, v in m.items():
+            summary[k] = {"mean": float(v), "std": 0.0}
+            print(f"  {k:9s}: {v:.4f}")
+        _, lo, hi = bootstrap_ci(y[ev_idx], pred, "accuracy",
+                                 cfg["eval"]["bootstrap"], cfg["eval"]["ci"], seed=42)
+        summary["accuracy_ci"] = [lo, hi]
+        summary["_split"] = {"mode": "official", "eval": ev_name,
+                             "n_train": len(tr_idx), "n_eval": len(ev_idx)}
+        print(f"  accuracy 95%CI: [{lo:.3f}, {hi:.3f}]")
+        save(summary)
+        return
+
+    # ---- 路线 2：无官方划分 -> 跨 seed 的 subject-disjoint 随机划分 ----
     seeds = cfg["eval"]["seeds"]
     val_frac = cfg["split"].get("val_frac", 0.2)
     all_metrics = {k: [] for k in ("accuracy", "f1", "mcc", "auc")}
@@ -108,20 +172,15 @@ def main(args):
         summary["accuracy_ci_seed0"] = [lo, hi]
         print(f"  accuracy 95%CI (seed={seeds[0]}): [{lo:.3f}, {hi:.3f}]")
 
-    if not dry:
-        paths = load_paths()
-        out = paths["out_root"] / "exp0" / "text_baseline.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"config": cfg["feature"], "dataset": cfg["dataset"],
-                                   "seeds": seeds, "n_samples": len(recs),
-                                   "metrics": summary}, ensure_ascii=False, indent=2),
-                       encoding="utf-8")
-        print(f"结果已写入 {out}")
+    summary["_split"] = {"mode": "seed-random", "seeds": seeds, "val_frac": val_frac}
+    save(summary)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/exp0_baseline.yaml")
     ap.add_argument("--dataset", default=None)
+    ap.add_argument("--official-split", default=None,
+                    help="官方划分 jsonl 路径；传 auto 用 data_root/processed/<dataset>/official_split.jsonl")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())

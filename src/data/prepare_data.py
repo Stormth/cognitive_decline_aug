@@ -123,6 +123,41 @@ def _read_label_map(raw_dir):
     return label_map
 
 
+def _read_adress_labels(raw_dir):
+    """读 ADReSS 官方 2020Labels.txt（`ID ; age; gender;Label ;mmse`，分号分隔）。
+
+    Why 必须有它：ADReSS 的 test 音频是平铺的（S160.wav…），没有 cc/cd 目录，
+    光靠路径推不出标签，会把整个 test 集判成 HC。
+    """
+    import csv
+    out = {}
+    cands = list(Path(raw_dir).rglob("*Labels.txt")) + list(Path(raw_dir).rglob("*labels.txt"))
+    for p in cands:
+        with open(p, "r", encoding="utf-8-sig", errors="ignore") as f:
+            rows = [line.rstrip("\n") for line in f if line.strip()]
+        if not rows:
+            continue
+        for line in rows[1:]:  # 跳过表头
+            parts = [x.strip() for x in line.split(";")]
+            if len(parts) < 4:
+                continue
+            sid = Path(parts[0]).stem
+            try:
+                label = int(float(parts[3]))
+            except ValueError:
+                continue
+            mmse = None
+            if len(parts) >= 5 and parts[4]:
+                try:
+                    mmse = float(parts[4])
+                except ValueError:
+                    mmse = None
+            out[sid] = {"label": label, "mmse": mmse}
+    if out:
+        print(f"[info] 读到 ADReSS 官方标签 {len(out)} 条（含 test 集 MMSE）")
+    return out
+
+
 def _infer_label_from_path(path):
     """从路径中的目录名推断标签（兜底）。"""
     s = str(path).lower()
@@ -220,8 +255,18 @@ def main(args):
         raise FileNotFoundError(f"raw_dir 不存在（应指向集群上的数据目录）：{raw_dir}")
 
     label_map = _read_label_map(raw_dir)
+    # ADReSS 官方标签优先（test 集平铺、无 cc/cd 目录，只能靠这张表）
+    for k, v in _read_adress_labels(raw_dir).items():
+        label_map.setdefault(k, {}).update({kk: vv for kk, vv in v.items() if vv is not None})
+
     audio_exts = ("*.wav", "*.WAV", "*.flac", "*.mp3")
     audios = sorted({p for ext in audio_exts for p in raw_dir.rglob(ext)})
+    # ADReSS 同一目录下既有整段音频（Full_wave_enhanced_audio）又有切片
+    # （Normalised_audio-chunks），只保留整段，否则一条样本会被拆成几十条
+    n_before = len(audios)
+    audios = [p for p in audios if "Normalised_audio-chunks" not in p.parts]
+    if n_before != len(audios):
+        print(f"[info] 跳过 {n_before - len(audios)} 个切片音频（Normalised_audio-chunks），保留整段 {len(audios)} 条")
     if not audios:
         raise RuntimeError(f"在 {raw_dir} 下未找到音频文件，请检查 --raw_dir")
 

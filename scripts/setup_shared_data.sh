@@ -37,6 +37,15 @@ if [ "$CHECK_ONLY" -eq 0 ]; then
     done
   fi
 
+  # ADReSS 官方标签表（test 集平铺，没有 cc/cd 目录，标签只能从这张表来）
+  if [ -f "$RAW/adress/2020Labels.txt" ]; then
+    echo "[skip] 2020Labels.txt 已在"
+  elif [ -f "$SHARED/ADReSS/2020Labels.txt" ]; then
+    cp "$SHARED/ADReSS/2020Labels.txt" "$RAW/adress/" && echo "[copy] 2020Labels.txt"
+  else
+    echo "[warn] 缺 2020Labels.txt，ADReSS test 集将无标签"
+  fi
+
   # 2) 其余数据集：软链接，零拷贝
   for pair in NCMMSC2021_AD:ncmmsc_ad TAUKADIAL:taukadial ADReSSo:adresso ADReSS-M:adress_m; do
     src="$SHARED/${pair%%:*}"; dst="$RAW/${pair##*:}"
@@ -49,7 +58,7 @@ fi
 cnt() { find -L "$1" -name "*.wav" 2>/dev/null | wc -l; }
 echo
 echo "=== 完整性检查 ==="
-echo "ADReSS wav      : $(cnt "$RAW/adress")   (期望 156 = train 108 + test 48)"
+echo "ADReSS 整段 wav : $(cnt "$RAW/adress/ADReSS-IS2020-data/train/Full_wave_enhanced_audio") train + $(cnt "$RAW/adress/ADReSS-IS2020-data/test/Full_wave_enhanced_audio") test   (期望 108 + 48)"
 for c in HC MCI AD; do
   printf "NCMMSC train/%-4s: " "$c"
   ls "$RAW/ncmmsc_ad/AD_dataset_long/train/$c" 2>/dev/null | wc -l
