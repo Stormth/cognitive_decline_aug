@@ -3,7 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 集群上 ~/.local 有另一套 torch/torchvision，会遮住 conda 环境的 torch
+# 集群上自动加载 conda 环境（含 PYTHONNOUSERSITE）；本机无 /work 时跳过
+_CONDA_SH="${CONDA_ROOT:-/work/2026/guotianhang/miniconda3}/etc/profile.d/conda.sh"
+if [ -f "$_CONDA_SH" ] && [ -f scripts/cluster_env.sh ]; then
+  # shellcheck disable=SC1091
+  source scripts/cluster_env.sh >/dev/null 2>&1 || true
+fi
+
+# 兜底：集群上 ~/.local 有另一套 torch/torchvision，会遮住 conda 环境的 torch
 export PYTHONNOUSERSITE=1
 
 # 仓库完整性：防止 .gitignore 误伤源码
