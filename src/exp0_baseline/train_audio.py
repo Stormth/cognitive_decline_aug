@@ -35,7 +35,14 @@ def _load_wav(path):
         return torchaudio.load(path)
 
 
-def extract_audio_features(audio_paths, model_name, device):
+def extract_audio_features(audio_paths, model_name, device, pool="mean_std"):
+    """wav2vec2 帧级表示 -> 句级向量。
+
+    pool="mean_std"（默认）：[时间均值 ‖ 时间标准差]，1536 维。
+        标准差这一半几乎免费（同一次 forward），但它保留了"说话过程中
+        表征有多不稳定"——均值池化恰好把这一维抹掉了。
+    pool="mean"：只取均值，768 维（旧行为，用于与历史结果对齐）。
+    """
     import torch
     from transformers import Wav2Vec2Processor, Wav2Vec2Model
     processor = Wav2Vec2Processor.from_pretrained(model_name)
@@ -52,10 +59,43 @@ def extract_audio_features(audio_paths, model_name, device):
                            return_tensors="pt", padding=True).input_values.to(device)
         with torch.no_grad():
             out = model(inputs)
-        feats.append(out.last_hidden_state.mean(dim=1).cpu().numpy().squeeze(0))
+        h = out.last_hidden_state  # (1, T, 768)
+        mu = h.mean(dim=1).cpu().numpy().squeeze(0)
+        if pool == "mean":
+            feats.append(mu)
+        else:
+            sd = h.std(dim=1).cpu().numpy().squeeze(0)
+            feats.append(np.concatenate([mu, sd]))
         if (i + 1) % 50 == 0:
             print(f"  [feat] {i + 1}/{len(audio_paths)}")
     return np.vstack(feats)
+
+
+def _make_clf(kind, C):
+    """w2v 走旧路径（与历史数字严格可比）；其余加 impute+标准化。"""
+    from sklearn.svm import LinearSVC
+    if kind == "w2v":
+        return LinearSVC(C=C, dual=True, max_iter=5000)
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    return Pipeline([
+        ("imp", SimpleImputer(strategy="median")),   # 短音频/无转录会产出 NaN
+        ("sc", StandardScaler()),
+        ("clf", LinearSVC(C=C, dual=True, max_iter=5000)),
+    ])
+
+
+def _make_reg(kind, alpha=1.0):
+    from sklearn.linear_model import Ridge
+    if kind == "w2v":
+        return Ridge(alpha=alpha)
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    return Pipeline([("imp", SimpleImputer(strategy="median")),
+                     ("sc", StandardScaler()),
+                     ("reg", Ridge(alpha=alpha))])
 
 
 def main(args):
@@ -86,17 +126,38 @@ def main(args):
     speakers = [r[cfg.get("speaker_col", "speaker")] for r in recs]
     print(f"全量样本={len(recs)}  device={device}")
 
+    kind = getattr(args, "audio_feat", None) or cfg["feature"].get("audio_feat", "w2v")
+    from ..data.acoustic_features import extract_temporal_features
     if dry:
         rng = np.random.default_rng(42)
         X_all = rng.normal(size=(len(recs_all), 64))
         X_all[:, 0] += np.array([r["label"] for r in recs_all]) * 0.8  # 注入微弱标签信号
         X = X_all[keep]
     else:
-        X_full = cached_matrix("audio", cfg["dataset"], feat_cfg["audio_model"],
-                               audio_items(recs_all),
-                               lambda: extract_audio_features([r["audio_path"] for r in recs_all],
-                                                              feat_cfg["audio_model"], device))
-        X = X_full[keep]
+        # w2v 一律按 mean+std 算并存缓存：均值那一半与原实现完全一致，
+        # 这样 w2v / w2v_stat 两种口径共用一份缓存，且基线数字可复现。
+        X_w2v = None
+        if kind in ("w2v", "w2v_stat", "both"):
+            X_w2v = cached_matrix("audio", cfg["dataset"], feat_cfg["audio_model"] + "|mean_std",
+                                  audio_items(recs_all),
+                                  lambda: extract_audio_features([r["audio_path"] for r in recs_all],
+                                                                 feat_cfg["audio_model"], device,
+                                                                 pool="mean_std"))
+        X_tmp = None
+        if kind in ("temporal", "both"):
+            X_tmp = cached_matrix("acoustic", cfg["dataset"], "temporal_v1",
+                                  audio_items(recs_all),
+                                  lambda: extract_temporal_features(recs_all))
+        if kind == "w2v":
+            X = X_w2v[:, :768][keep]
+        elif kind == "w2v_stat":
+            X = X_w2v[keep]
+        elif kind == "temporal":
+            X = X_tmp[keep]
+        elif kind == "both":
+            X = np.hstack([X_w2v, X_tmp])[keep]
+        else:
+            raise SystemExit(f"未知 --audio-feat {kind}（w2v/w2v_stat/temporal/both）")
 
     from sklearn.svm import LinearSVC
 
@@ -106,12 +167,15 @@ def main(args):
         paths = load_paths()
         default_ds = load_exp("exp0_baseline")["dataset"]
         tag = "" if target == "label" else f"_{target}"
+        if kind != "w2v":
+            tag += f"_{kind}"
         name = (f"audio_baseline{tag}.json" if cfg["dataset"] == default_ds
                 else f"audio_baseline_{cfg['dataset']}{tag}.json")
         out = paths["out_root"] / "exp0" / name
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps({"config": cfg["feature"], "dataset": cfg["dataset"],
-                                   "target": target, "n_samples": len(recs),
+                                   "target": target, "audio_feat": kind,
+                                   "n_samples": len(recs),
                                    "metrics": summary},
                                   ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"结果已写入 {out}")
@@ -126,7 +190,7 @@ def main(args):
         else:
             tr_idx, ev_idx = subject_disjoint_indices(speakers, cfg["split"].get("val_frac", 0.2), 42)
             ev_name = "val"
-        model = Ridge(alpha=1.0).fit(X[tr_idx], y[tr_idx])
+        model = _make_reg(kind, 1.0).fit(X[tr_idx], y[tr_idx])
         pred = model.predict(X[ev_idx])
         m = reg_metrics(y[ev_idx], pred)
         base_mae = float(np.mean(np.abs(y[ev_idx] - y[tr_idx].mean())))
@@ -143,7 +207,7 @@ def main(args):
 
     if off is not None:
         tr_idx, ev_idx, ev_name = off
-        clf = LinearSVC(C=cfg["classifier"]["C"], dual=True, max_iter=5000).fit(X[tr_idx], y[tr_idx])
+        clf = _make_clf(kind, cfg["classifier"]["C"]).fit(X[tr_idx], y[tr_idx])
         pred = clf.predict(X[ev_idx])
         prob = clf.decision_function(X[ev_idx]) if cfg.get("num_classes", 2) <= 2 else None
         m = bin_metrics(y[ev_idx], pred, prob)
@@ -170,7 +234,7 @@ def main(args):
         va_sp = {speakers[i] for i in va_idx}
         assert_no_speaker_leak([{"speaker": s} for s in tr_sp],
                                [{"speaker": s} for s in va_sp], "speaker")
-        clf = LinearSVC(C=cfg["classifier"]["C"], dual=True, max_iter=5000).fit(X[tr_idx], y[tr_idx])
+        clf = _make_clf(kind, cfg["classifier"]["C"]).fit(X[tr_idx], y[tr_idx])
         pred = clf.predict(X[va_idx])
         m = bin_metrics(y[va_idx], pred)
         for k in all_metrics:
@@ -204,5 +268,8 @@ if __name__ == "__main__":
     ap.add_argument("--audio-model", default=None, help="覆盖 configs 里的 audio_model")
     ap.add_argument("--target", default=None,
                     help="label(默认)/binary(正常 vs 受损)/moca(连续回归)")
+    ap.add_argument("--audio-feat", default=None,
+                    help="w2v(均值池化,旧行为)/w2v_stat(均值+标准差)/"
+                         "temporal(停顿语速F0)/both(拼接)")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())
