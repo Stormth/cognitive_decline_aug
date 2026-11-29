@@ -92,6 +92,28 @@ bash scripts/setup_cluster_env.sh     # 加载环境 + 补装依赖 + 验证导�
 
 ## Step 2 · 准备数据（集群 Linux shell 中执行，决定复现哪条基准）
 
+### 2.0 零等待路径：用组内共享数据（无需申请）
+
+`/work/shared/dataset/AD` 下已有 ADReSS / ADReSSo / NCMMSC2021_AD / TAUKADIAL 等副本。
+一条命令接进项目（ADReSS 从 zip 解压，其余软链接、零拷贝）：
+
+```bash
+bash scripts/setup_shared_data.sh            # 挂载 + 完整性检查
+bash scripts/setup_shared_data.sh --check    # 只检查不动文件
+
+python -m src.data.prepare_data   --dataset adress    --raw_dir data/raw/adress
+python -m src.data.prepare_ncmmsc --raw_dir data/raw/ncmmsc_ad
+```
+
+预期输出：ADReSS `156 条 / split {train:108, test:48} / label {0:78, 1:78}`；
+NCMMSC `399 条 / 174 人 / {AD:114, MCI:132, HC:153}`。
+
+> 共享目录里 ADReSS 的解压版是 `root:700`（读不了），但同目录 zip 是 777，
+> 所以脚本从 zip 解到自己的 `data/raw/adress`，并顺带复制 `2020Labels.txt`
+> （test 集音频是平铺的，标签只能从这张表来）。
+
+### 2.1 两个官方基准
+
 两个官方基准，**数据格式不同，路线不同**：
 
 | 数据集 | 人数 (train/test) | 转录 | 复现路线 |
@@ -269,12 +291,12 @@ nvi                          # 监控 GPU
 
 | 实验 | 状态 | 本手册对应 |
 |---|---|---|
-| 数据预处理 | ✅ 脚本已就绪 | Step 2 |
-| Exp0 文本/音频基线 | ✅ 已实现（多种子+持久化） | Step 3 |
-| Exp1 反事实文本增广 | ✅ 已实现 | Step 4 |
+| 数据预处理 | ✅ ADReSS / NCMMSC 已跑通（共享数据，无需申请） | Step 2 |
+| Exp0 文本基线 | ✅ ADReSS 官方划分（108/48）：acc 0.729 / f1 0.723 / mcc 0.459 / auc 0.790，CI [0.604, 0.854] | Step 3 |
+| Exp0 音频基线 | ⏳ 代码就绪（soundfile 读取 + 官方划分），需 GPU 节点 | Step 3 |
+| Exp1 反事实文本增广 | ✅ 已实现（toy 跑通，真实数据待跑） | Step 4 |
 | Exp2/3 语音轨（TTS 条件+停顿控制） | ⏳ 接口占位 | 待你确认后填 |
 
-**建议的复现顺序**：ADReSS 文本轨（Step 2→3→4）→ 确认 baseline 和增广增益可信 →
-再决定上 ADReSSo 音频轨和中文数据。
+**建议的复现顺序**：ADReSS 文本轨（已完成）→ 同一划分上复现 SpeechCura / CoSTA 的增广 → 音频轨（GPU 节点）→ 中文 NCMMSC。
 
 复现中任何一步卡住，把终端输出发我，我按报错定位。
