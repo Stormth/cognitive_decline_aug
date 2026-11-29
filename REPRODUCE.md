@@ -101,12 +101,23 @@ bash scripts/setup_cluster_env.sh     # 加载环境 + 补装依赖 + 验证导�
 bash scripts/setup_shared_data.sh            # 挂载 + 完整性检查
 bash scripts/setup_shared_data.sh --check    # 只检查不动文件
 
-python -m src.data.prepare_data   --dataset adress    --raw_dir data/raw/adress
-python -m src.data.prepare_ncmmsc --raw_dir data/raw/ncmmsc_ad
+python -m src.data.prepare_data    --dataset adress  --raw_dir data/raw/adress
+python -m src.data.prepare_ncmmsc  --raw_dir raw/ncmmsc_ad
+python -m src.data.prepare_tjuad   --raw_dir raw/tjuad --task all
 ```
 
-预期输出：ADReSS `156 条 / split {train:108, test:48} / label {0:78, 1:78}`；
-NCMMSC `399 条 / 174 人 / {AD:114, MCI:132, HC:153}`。
+预期输出：
+
+- ADReSS `156 条 / split {train:108, test:48} / label {0:78, 1:78}`
+- NCMMSC `399 条 / 174 人 / {AD:114, MCI:132, HC:153}`
+- TJU-AD 四个任务各 `~345 人 / 三类 {0:~124, 1:~135, 2:~87} / MoCA 均值 ~23.5 / 官方 split`
+  （task_2_1 用作主线：中文图片描述，最接近 Cookie Theft）
+
+> **TJU-AD 是中文主线的关键**：`/work/shared/dataset/AD/TJU-AD` 是组内采集的
+> 天津数据，含 MoCA 8–30 连续分、三类标签、ASR 转录和官方 subject-level 划分，
+> **不需要任何申请**。但它是临床数据，对外发表前请与数据所有者（likai）确认署名
+> 与使用范围。
+
 
 > 共享目录里 ADReSS 的解压版是 `root:700`（读不了），但同目录 zip 是 777，
 > 所以脚本从 zip 解到自己的 `data/raw/adress`，并顺带复制 `2020Labels.txt`
@@ -207,26 +218,61 @@ python -m src.exp0_baseline.train_text --dataset pitt_public
 
 ---
 
-## Step 3 · 跑 Exp0 基线（集群 Linux shell）
+## Step 3 · 跑 Exp0 基线（GPU 节点上跑；登录节点只能跑 CPU 的线性基线）
+
+### 3.0 怎么上 GPU（登录节点没有 GPU）
+
+`mu01` 是登录节点（80 核 CPU，`torch.cuda.is_available()` 为 False）；
+`node01~node04` 各 8×RTX 4090 D，**需要从本机经跳板直连**（集群内部 key 不互通）：
 
 ```bash
-cd /work/2026/guotianhang/cognitive_decline_aug
-
-# 文本基线（BERT 特征 + 线性 SVM，5 个 seed）
-python -m src.exp0_baseline.train_text --config configs/exp0_baseline.yaml
-
-# 音频基线（wav2vec2 特征 + 线性 SVM）
-python -m src.exp0_baseline.train_audio --config configs/exp0_baseline.yaml
+# 本机一条命令即可，不用先登 mu01
+ssh -J mu01 guotianhang@node03 'hostname; nvidia-smi -L | head -3'
+# 实测：8 张 4090 D 空闲，GPU 可用 True
 ```
 
-模型首次运行会从 HuggingFace 下载（`bert-base-uncased`、`facebook/wav2vec2-base-960h`）。
-集群若访问 HF 慢，设置镜像：`export HF_ENDPOINT=https://hf-mirror.com`。
+在 GPU 节点上执行实验时，tmux 要开在**节点**上，不是 mu01：
 
-输出：
-- 终端打印每个指标的 `mean±std`（跨 5 个 seed）+ 首个 seed 的 95% CI
-- 结果 JSON 写到 `outputs/exp0/text_baseline.json` 和 `audio_baseline.json`
+```bash
+ssh -J mu01 guotianhang@node03
+cd /work/2026/guotianhang/cognitive_decline_aug && source scripts/cluster_env.sh
+tmux new -s exp        # 断线不影响
+```
 
-**这一步的数字就是我们的 baseline**，后面增广实验都要和它比。
+### 3.1 文本基线（两条，必须都跑）
+
+```bash
+# ① 线性基线：字符/词 n-gram TF-IDF + LinearSVC（CPU，最强也最稳）
+python -m src.exp0_baseline.train_text_linear --dataset adress  --target label --analyzer word --ngram 1 2
+python -m src.exp0_baseline.train_text_linear --dataset tjuad_2_1 --target label
+python -m src.exp0_baseline.train_text_linear --dataset tjuad_2_1 --target binary
+python -m src.exp0_baseline.train_text_linear --dataset tjuad_2_1 --target moca
+
+# ② 神经探针：BERT[CLS] + LinearSVC（GPU；换中文要 --text-model bert-base-chinese）
+python -m src.exp0_baseline.train_text --dataset adress --official-split auto
+python -m src.exp0_baseline.train_text --dataset tjuad_2_1 --official-split auto \
+       --text-model bert-base-chinese --target binary
+```
+
+> `--target`：`label` 三类 / `binary` 正常 vs 受损 / `moca` 连续回归。
+> **两条都要跑**：同一批数据上，TF-IDF 与 [CLS] 的差距可能就是全部结论
+> （TJU-AD 实测 AUC 0.704 vs 0.426）。
+
+### 3.2 音频基线
+
+```bash
+python -m src.exp0_baseline.train_audio --dataset adress     --official-split auto
+python -m src.exp0_baseline.train_audio --dataset tjuad_2_1  --official-split auto --target binary
+python -m src.exp0_baseline.train_audio --dataset tjuad_2_1  --official-split auto --target moca
+```
+
+模型首次运行会从 HuggingFace 下载（`bert-base-uncased`、`bert-base-chinese`、
+`facebook/wav2vec2-base-960h`），`cluster_env.sh` 已设 `HF_ENDPOINT=https://hf-mirror.com`。
+
+输出：终端打印指标（+95% CI），JSON 写到 `outputs/exp0/`，文件名带数据集与 target。
+
+**这一步的数字就是我们的 baseline**，后面增广实验都要和它比。已实测的参考值见
+`认知下降数据增广研究备忘.md` 15.1 节。
 
 ---
 
