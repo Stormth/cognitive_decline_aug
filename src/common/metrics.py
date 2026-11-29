@@ -10,15 +10,21 @@ from scipy import stats
 from sklearn.metrics import accuracy_score, f1_score, matthews_corrcoef, roc_auc_score
 
 
-def bin_metrics(y_true, y_pred, y_prob=None):
+def bin_metrics(y_true, y_pred, y_prob=None, average=None):
+    """分类指标。二分类默认 average=binary；多分类自动切 macro，且不报 AUC。
+
+    保持二分类行为与历史结果完全一致（average 仍为 "binary"、仍报 auc）。
+    """
     y_true = np.asarray(y_true)
     y_pred = np.asarray(y_pred)
+    n_cls = len(np.unique(y_true))
+    avg = average or ("binary" if n_cls <= 2 else "macro")
     out = {
         "accuracy": accuracy_score(y_true, y_pred),
-        "f1": f1_score(y_true, y_pred, average="binary", zero_division=0),
+        "f1": f1_score(y_true, y_pred, average=avg, zero_division=0),
         "mcc": matthews_corrcoef(y_true, y_pred),
     }
-    if y_prob is not None and len(np.unique(y_true)) > 1:
+    if y_prob is not None and n_cls == 2:
         out["auc"] = roc_auc_score(y_true, y_prob)
     return out
 

@@ -36,20 +36,27 @@ datasets:
   ncmmsc_ad: "ncmmsc_ad"
   mecsd: "mecsd"
 
+# 共享数据根：组内已下载的副本，只读。用 scripts/setup_shared_data.sh 接进 data/raw
+shared:
+  ad_root: "/work/shared/dataset/AD"
+
 # sources: 原始数据落盘位置（相对 data_root），仅供人工核对，不参与代码解析
-#   分级：text_only=只能做自检 / open=直接下 / gated=填表DUA / talkbank=会员制
+#   分级：text_only=只能做自检 / open=直接下 / gated=填表DUA / talkbank=会员制 / shared=组内共享
 sources:
+  adress:          {path: "raw/adress",    access: shared, audio: true, note: "从 shared 的 zip 解到本项目（原解压版 root:700 读不了）"}
+  adresso:         {path: "raw/adresso",   access: shared, audio: true, note: "软链接到 shared"}
+  adress_m:        {path: "raw/adress_m",  access: shared, audio: true, note: "多语言（希腊/英）"}
+  ncmmsc_ad:       {path: "raw/ncmmsc_ad", access: shared, audio: true, note: "中文 HC/MCI/AD 三类，280+119 条"}
+  taukadial:       {path: "raw/taukadial", access: shared, audio: true, note: "中英双语，MCI/NC + MMSE"}
   dementiabank_hf: {path: "raw/public/dementiabank", access: text_only, audio: false}
-  seniortalk:      {path: "raw/open/seniortalk",    access: open,      audio: true}
-  process2:        {path: "raw/gated/process2",     access: gated,     audio: true}
-  mcgd:            {path: "raw/gated/mcgd",         access: gated,     audio: true}
-  mecsd:           {path: "raw/gated/mecsd",        access: gated,     audio: true}
-  adress:          {path: "raw/talkbank/adress",    access: talkbank,  audio: true}
-  adresso:         {path: "raw/talkbank/adresso",   access: talkbank,  audio: true}
-  pitt:            {path: "raw/talkbank/pitt",      access: talkbank,  audio: true}
-  chou_mandarin:   {path: "raw/talkbank/chou",      access: talkbank,  audio: true}
-  taukadial:       {path: "raw/talkbank/taukadial", access: talkbank,  audio: true}
-  ncmmsc_ad:       {path: "raw/ncmmsc_ad",          access: gated,     audio: true}
+  mciDataset:      {path: "raw/mciDataset", access: shared, audio: true, note: "shared/Others/mciDataset，含被试信息.xlsx，待摸"}
+  tju_ad:          {path: "raw/tju_ad",    access: shared, audio: true, note: "271G，内容未知，待摸"}
+  seniortalk:      {path: "raw/open/seniortalk", access: open,   audio: true, note: "中文老年，无认知标签"}
+  process2:        {path: "raw/gated/process2",  access: gated,  audio: true, note: "备用；已可被 shared 替代"}
+  mcgd:            {path: "raw/gated/mcgd",      access: gated,  audio: true}
+  mecsd:           {path: "raw/gated/mecsd",     access: gated,  audio: true}
+  pitt:            {path: "raw/talkbank/pitt",   access: talkbank, audio: true}
+  chou_mandarin:   {path: "raw/talkbank/chou",   access: talkbank, audio: true}
 
 # 数据上传说明（不走 frp 配额）：
 #   https://siat.dang.group/ -> siat/siat.dang.group -> 上传到 upload

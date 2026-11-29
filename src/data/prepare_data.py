@@ -124,8 +124,14 @@ def _read_label_map(raw_dir):
 
 
 def _infer_label_from_path(path):
-    """从路径中的 AD/CN 目录名推断标签（兜底）。"""
+    """从路径中的目录名推断标签（兜底）。"""
     s = str(path).lower()
+    # ADReSS 官方目录名：cc = control, cd = dementia。先判，避免被后面的规则抢走
+    seg = re.split(r"[\\/]+", s)
+    if "cd" in seg:
+        return 1
+    if "cc" in seg:
+        return 0
     if re.search(r"(^|[/\\])ad([/\\]|$)|_ad\b|\bad_", s):
         return 1
     if re.search(r"(^|[/\\])cn([/\\]|$)|_cn\b|\bcn_|control|healthy|hc", s):
