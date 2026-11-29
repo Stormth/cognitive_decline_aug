@@ -266,6 +266,31 @@ python -m src.exp0_baseline.train_audio --dataset tjuad_2_1  --official-split au
 python -m src.exp0_baseline.train_audio --dataset tjuad_2_1  --official-split auto --target moca
 ```
 
+**四种特征口径**（`--audio-feat`），默认 `w2v` 保持与历史结果可比：
+
+| 口径 | 维度 | 说明 |
+|---|---|---|
+| `w2v` | 768 | wav2vec2 时间均值池化（旧行为） |
+| `w2v_stat` | 1536 | 均值 ‖ 标准差（标准差来自同一次 forward，几乎免费） |
+| `temporal` | 61 | 停顿/语速/F0 抖动/能量稳定性/MFCC，纯 CPU |
+| `both` | 1597 | 两者拼接 |
+
+```bash
+# 推荐的音频基线（ADReSS 上实测 AUC 0.809，优于单独 w2v 的 0.776）
+python -m src.exp0_baseline.train_audio --dataset adress --official-split auto \
+       --audio-feat both --tune on
+```
+
+`--tune`（默认 `auto`：非 `w2v` 口径自动开）在**训练集内部**用按 speaker 分组的
+5 折 CV 选 (是否标准化, 保留维度 k, 正则 C)，测试集只预测一次。
+不加这个，1536 维特征在 238 个样本上会退化到 AUC 0.48——比单特征还差。
+
+**单特征可解释性**（判断特征到底有没有信号，而不是模型过拟合）：
+
+```bash
+python -m scripts.acoustic_report --dataset tjuad_2_1     # Spearman+置换检验+效应量
+```
+
 模型首次运行会从 HuggingFace 下载（`bert-base-uncased`、`bert-base-chinese`、
 `facebook/wav2vec2-base-960h`），`cluster_env.sh` 已设 `HF_ENDPOINT=https://hf-mirror.com`。
 
