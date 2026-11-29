@@ -35,6 +35,11 @@ datasets:
   taukadial: "taukadial"
   ncmmsc_ad: "ncmmsc_ad"
   mecsd: "mecsd"
+  # TJU-AD：中文主线。每个任务是独立数据集（官方划分逐任务给出）
+  tjuad_1: "tjuad_1"       # 自我介绍
+  tjuad_2_1: "tjuad_2_1"   # 图片描述 1（最接近 Cookie Theft）
+  tjuad_2_2: "tjuad_2_2"
+  tjuad_2_3: "tjuad_2_3"
 
 # 共享数据根：组内已下载的副本，只读。用 scripts/setup_shared_data.sh 接进 data/raw
 shared:
@@ -50,7 +55,7 @@ sources:
   taukadial:       {path: "raw/taukadial", access: shared, audio: true, note: "中英双语，MCI/NC + MMSE"}
   dementiabank_hf: {path: "raw/public/dementiabank", access: text_only, audio: false}
   mciDataset:      {path: "raw/mciDataset", access: shared, audio: true, note: "shared/Others/mciDataset，含被试信息.xlsx，待摸"}
-  tju_ad:          {path: "raw/tju_ad",    access: shared, audio: true, note: "271G，内容未知，待摸"}
+  tju_ad:          {path: "raw/tjuad",     access: shared, audio: true, note: "天津大学采集，中文；388 人 MoCA 8-30 + 三类标签 + ASR 转录 + 官方划分"}
   seniortalk:      {path: "raw/open/seniortalk", access: open,   audio: true, note: "中文老年，无认知标签"}
   process2:        {path: "raw/gated/process2",  access: gated,  audio: true, note: "备用；已可被 shared 替代"}
   mcgd:            {path: "raw/gated/mcgd",      access: gated,  audio: true}
