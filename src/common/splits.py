@@ -55,3 +55,36 @@ def assert_no_speaker_leak(train, val, speaker_col="speaker"):
     if overlap:
         raise ValueError(f" speaker 泄漏！{len(overlap)} 个说话人同时出现在 train/val")
     return True
+
+
+def resolve_official(cfg, cli_path, recs, dataset=None, data_root=None):
+    """解析官方划分，返回 (train_idx, eval_idx, eval_name) 或 None。
+
+    cli_path 传 "auto" 表示用 <data_root>/processed/<dataset>/official_split.jsonl。
+    有官方划分时 seed 循环没有意义（划分固定），调用方应只评一次。
+    """
+    from pathlib import Path
+
+    spec = cli_path or cfg.get("split", {}).get("official_split")
+    if not spec:
+        return None
+    if str(spec).lower() == "auto":
+        if data_root is None:
+            from .config import load_paths
+            data_root = load_paths()["data_root"]
+        spec = Path(data_root) / "processed" / (dataset or cfg.get("dataset")) / "official_split.jsonl"
+    p = Path(spec)
+    if not p.exists():
+        print(f"[warn] 官方划分文件不存在：{p}，退回按 seed 的 subject-disjoint 划分")
+        return None
+    parts = apply_official_split(recs, load_official_split(p))
+    ids = {r["sample_id"]: i for i, r in enumerate(recs)}
+    if not parts["train"]:
+        return None
+    ev_name = "test" if parts["test"] else "val"
+    ev = parts["test"] or parts["val"]
+    if not ev:
+        print("[warn] 官方划分里没有 test/val，退回 seed 划分")
+        return None
+    return ([ids[r["sample_id"]] for r in parts["train"]],
+            [ids[r["sample_id"]] for r in ev], ev_name)

@@ -14,7 +14,7 @@ import json
 import numpy as np
 
 from ..common.config import load_exp, load_paths
-from ..common.splits import assert_no_speaker_leak, subject_disjoint_indices
+from ..common.splits import assert_no_speaker_leak, resolve_official, subject_disjoint_indices
 from ..common.metrics import bin_metrics, bootstrap_ci
 from ..data.dataset import load_records
 
@@ -44,33 +44,6 @@ def build_clf(spec):
     if t == "svm":
         return LinearSVC(C=spec.get("C", 1.0), dual=True, max_iter=5000)
     return LogisticRegression(C=spec.get("C", 1.0), max_iter=5000, dual=False)
-
-
-def resolve_official(cfg, cli_path, recs):
-    """解析官方划分。返回 (train_idx, eval_idx, eval_name) 或 None。
-
-    `--official-split auto` 表示用 data_root/processed/<dataset>/official_split.jsonl。
-    有官方划分时，seed 循环没有意义（划分固定），只评一次并给 bootstrap CI。
-    """
-    from pathlib import Path
-    spec = cli_path or cfg["split"].get("official_split")
-    if not spec:
-        return None
-    if str(spec).lower() == "auto":
-        spec = load_paths()["data_root"] / "processed" / cfg["dataset"] / "official_split.jsonl"
-    p = Path(spec)
-    if not p.exists():
-        print(f"[warn] 官方划分文件不存在：{p}，退回按 seed 的 subject-disjoint 划分")
-        return None
-    from ..common.splits import apply_official_split, load_official_split
-    parts = apply_official_split(recs, load_official_split(p))
-    ids = {r["sample_id"]: i for i, r in enumerate(recs)}
-    if not parts["train"]:
-        return None
-    ev_name = "test" if parts["test"] else "val"
-    ev = parts["test"] or parts["val"]
-    return ([ids[r["sample_id"]] for r in parts["train"]],
-            [ids[r["sample_id"]] for r in ev], ev_name)
 
 
 def main(args):
@@ -114,7 +87,7 @@ def main(args):
         print(f"结果已写入 {out}")
 
     # ---- 路线 1：有官方划分 -> 固定 train/test，只评一次 ----
-    off = resolve_official(cfg, args.official_split, recs)
+    off = resolve_official(cfg, args.official_split, recs, dataset=cfg["dataset"])
     if off is not None:
         tr_idx, ev_idx, ev_name = off
         clf = build_clf(cfg["classifier"]).fit(X[tr_idx], y[tr_idx])

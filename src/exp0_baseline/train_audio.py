@@ -12,34 +12,55 @@ import json
 import numpy as np
 
 from ..common.config import load_exp, load_paths
-from ..common.splits import assert_no_speaker_leak, subject_disjoint_indices
+from ..common.splits import assert_no_speaker_leak, resolve_official, subject_disjoint_indices
 from ..common.metrics import bin_metrics, bootstrap_ci
 from ..data.dataset import load_records
 
 
+def _load_wav(path):
+    """读音频，返回 (1,T) float32 tensor + sr。
+
+    优先 soundfile：新版 torchaudio 的 load() 走 torchcodec，集群没装会直接 ImportError。
+    """
+    import torch
+    try:
+        import soundfile as sf
+        w, sr = sf.read(path, dtype="float32", always_2d=False)
+        if w.ndim > 1:
+            w = w.mean(axis=1)
+        return torch.from_numpy(w).unsqueeze(0), sr
+    except Exception:
+        import torchaudio
+        return torchaudio.load(path)
+
+
 def extract_audio_features(audio_paths, model_name, device):
     import torch
-    import torchaudio
     from transformers import Wav2Vec2Processor, Wav2Vec2Model
     processor = Wav2Vec2Processor.from_pretrained(model_name)
     model = Wav2Vec2Model.from_pretrained(model_name).to(device).eval()
     feats = []
-    for p in audio_paths:
-        speech, sr = torchaudio.load(p)
+    for i, p in enumerate(audio_paths):
+        speech, sr = _load_wav(p)
         if speech.shape[0] > 1:
             speech = speech.mean(dim=0, keepdim=True)
         if sr != 16000:
+            import torchaudio
             speech = torchaudio.functional.resample(speech, sr, 16000)
         inputs = processor(speech.squeeze(0), sampling_rate=16000,
                            return_tensors="pt", padding=True).input_values.to(device)
         with torch.no_grad():
             out = model(inputs)
         feats.append(out.last_hidden_state.mean(dim=1).cpu().numpy().squeeze(0))
+        if (i + 1) % 50 == 0:
+            print(f"  [feat] {i + 1}/{len(audio_paths)}")
     return np.vstack(feats)
 
 
 def main(args):
     cfg = load_exp("exp0_baseline")
+    if args.dataset:
+        cfg["dataset"] = args.dataset
     feat_cfg = cfg["feature"]
     dry = args.dry_run
     device = "cpu" if dry else feat_cfg["device"]
@@ -61,6 +82,40 @@ def main(args):
                                    feat_cfg["audio_model"], device)
 
     from sklearn.svm import LinearSVC
+
+    def save(summary):
+        if dry:
+            return
+        paths = load_paths()
+        default_ds = load_exp("exp0_baseline")["dataset"]
+        name = "audio_baseline.json" if cfg["dataset"] == default_ds else f"audio_baseline_{cfg['dataset']}.json"
+        out = paths["out_root"] / "exp0" / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"config": cfg["feature"], "dataset": cfg["dataset"],
+                                   "n_samples": len(recs), "metrics": summary},
+                                  ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"结果已写入 {out}")
+
+    off = resolve_official(cfg, args.official_split, recs, dataset=cfg["dataset"])
+    if off is not None:
+        tr_idx, ev_idx, ev_name = off
+        clf = LinearSVC(C=cfg["classifier"]["C"], dual=True, max_iter=5000).fit(X[tr_idx], y[tr_idx])
+        pred = clf.predict(X[ev_idx])
+        prob = clf.decision_function(X[ev_idx]) if cfg.get("num_classes", 2) <= 2 else None
+        m = bin_metrics(y[ev_idx], pred, prob)
+        print(f"[Exp0 audio | 官方划分] train={len(tr_idx)} {ev_name}={len(ev_idx)}")
+        summary = {k: {"mean": float(v), "std": 0.0} for k, v in m.items()}
+        for k, v in m.items():
+            print(f"  {k:9s}: {v:.4f}")
+        _, lo, hi = bootstrap_ci(y[ev_idx], pred, "accuracy",
+                                 cfg["eval"]["bootstrap"], cfg["eval"]["ci"], seed=42)
+        summary["accuracy_ci"] = [lo, hi]
+        summary["_split"] = {"mode": "official", "eval": ev_name,
+                             "n_train": len(tr_idx), "n_eval": len(ev_idx)}
+        print(f"  accuracy 95%CI: [{lo:.3f}, {hi:.3f}]")
+        save(summary)
+        return
+
     seeds = cfg["eval"]["seeds"]
     val_frac = cfg["split"].get("val_frac", 0.2)
     all_metrics = {k: [] for k in ("accuracy", "f1", "mcc")}
@@ -92,20 +147,15 @@ def main(args):
         summary["accuracy_ci_seed0"] = [lo, hi]
         print(f"  accuracy 95%CI (seed={seeds[0]}): [{lo:.3f}, {hi:.3f}]")
 
-    if not dry:
-        paths = load_paths()
-        out = paths["out_root"] / "exp0" / "audio_baseline.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"config": cfg["feature"], "dataset": cfg["dataset"],
-                                   "seeds": seeds, "n_samples": len(recs),
-                                   "metrics": summary}, ensure_ascii=False, indent=2),
-                       encoding="utf-8")
-        print(f"结果已写入 {out}")
+    summary["_split"] = {"mode": "seed-random", "seeds": seeds, "val_frac": val_frac}
+    save(summary)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/exp0_baseline.yaml")
     ap.add_argument("--dataset", default=None)
+    ap.add_argument("--official-split", default=None,
+                    help="官方划分 jsonl 路径；传 auto 用 data_root/processed/<dataset>/official_split.jsonl")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())
