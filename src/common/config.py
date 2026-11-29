@@ -43,6 +43,7 @@ def load_paths(which=None):
         "data_root": data_root,
         "out_root": _resolve(block["out_root"]),
         "datasets": cfg["datasets"],
+        "sources": cfg.get("sources", {}),
     }
 
 

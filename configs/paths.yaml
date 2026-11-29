@@ -20,13 +20,36 @@ cluster:
   data_root: "/work/2026/guotianhang/cognitive_decline_aug/data"
   out_root: "/work/2026/guotianhang/cognitive_decline_aug/outputs"
 
-# 数据集相对 cluster.data_root 的目录名（数据放在集群上后按实际修改）
+# datasets: 已完成预处理、可直接被 load_records 读取的数据集
+#   key = --dataset 传的名字；value = <data_root>/processed/<value> 的目录名
+#   注意：只写目录名，不要带 "processed/" 前缀（load_records 会自己拼）
 datasets:
+  pitt_public: "pitt_public"   # 英, 498 条纯文本, 仅链路自检
+  process2: "process2"         # 英, 400 人 1200 条, HC/MCI/D + MMSE + 官方划分
+  mcgd: "mcgd"                 # 中, 148 人, CU/MCI/轻/中重度, 音+视频
+  seniortalk: "seniortalk"     # 中, 202 人 55.53h, 无认知标签（老年声学轴）
   adress: "adress"
   adresso: "adresso"
   pitt: "pitt"
+  chou_mandarin: "chou_mandarin"
+  taukadial: "taukadial"
   ncmmsc_ad: "ncmmsc_ad"
   mecsd: "mecsd"
+
+# sources: 原始数据落盘位置（相对 data_root），仅供人工核对，不参与代码解析
+#   分级：text_only=只能做自检 / open=直接下 / gated=填表DUA / talkbank=会员制
+sources:
+  dementiabank_hf: {path: "raw/public/dementiabank", access: text_only, audio: false}
+  seniortalk:      {path: "raw/open/seniortalk",    access: open,      audio: true}
+  process2:        {path: "raw/gated/process2",     access: gated,     audio: true}
+  mcgd:            {path: "raw/gated/mcgd",         access: gated,     audio: true}
+  mecsd:           {path: "raw/gated/mecsd",        access: gated,     audio: true}
+  adress:          {path: "raw/talkbank/adress",    access: talkbank,  audio: true}
+  adresso:         {path: "raw/talkbank/adresso",   access: talkbank,  audio: true}
+  pitt:            {path: "raw/talkbank/pitt",      access: talkbank,  audio: true}
+  chou_mandarin:   {path: "raw/talkbank/chou",      access: talkbank,  audio: true}
+  taukadial:       {path: "raw/talkbank/taukadial", access: talkbank,  audio: true}
+  ncmmsc_ad:       {path: "raw/ncmmsc_ad",          access: gated,     audio: true}
 
 # 数据上传说明（不走 frp 配额）：
 #   https://siat.dang.group/ -> siat/siat.dang.group -> 上传到 upload
