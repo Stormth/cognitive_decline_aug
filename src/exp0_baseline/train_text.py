@@ -51,6 +51,10 @@ def main(args):
     if args.dataset:
         cfg["dataset"] = args.dataset
     feat_cfg = cfg["feature"]
+    if getattr(args, "text_model", None):
+        feat_cfg["text_model"] = args.text_model
+    if getattr(args, "max_length", None):
+        feat_cfg["max_length"] = args.max_length
     dry = args.dry_run
     device = "cpu" if dry else feat_cfg["device"]
     if not dry:
@@ -155,5 +159,7 @@ if __name__ == "__main__":
     ap.add_argument("--dataset", default=None)
     ap.add_argument("--official-split", default=None,
                     help="官方划分 jsonl 路径；传 auto 用 data_root/processed/<dataset>/official_split.jsonl")
+    ap.add_argument("--text-model", default=None, help="覆盖 configs 里的 text_model，如 bert-base-chinese")
+    ap.add_argument("--max-length", type=int, default=None)
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())

@@ -61,6 +61,8 @@ def main(args):
     cfg = load_exp("exp0_baseline")
     if args.dataset:
         cfg["dataset"] = args.dataset
+    if getattr(args, "audio_model", None):
+        cfg["feature"]["audio_model"] = args.audio_model
     feat_cfg = cfg["feature"]
     dry = args.dry_run
     device = "cpu" if dry else feat_cfg["device"]
@@ -157,5 +159,6 @@ if __name__ == "__main__":
     ap.add_argument("--dataset", default=None)
     ap.add_argument("--official-split", default=None,
                     help="官方划分 jsonl 路径；传 auto 用 data_root/processed/<dataset>/official_split.jsonl")
+    ap.add_argument("--audio-model", default=None, help="覆盖 configs 里的 audio_model")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())
