@@ -285,47 +285,53 @@ def main(args):
         meta.append((r, mode, lv, tmoca, tlabel, lg, budget_str))
 
     t0 = time.time()
-    raw = gen.generate(prompts) if hasattr(gen, "generate") else [gen(p) for p in prompts]
-    dt = time.time() - t0
-    print(f"[gen] {len(raw)} 条，用时 {dt/60:.1f} min（{dt/max(len(raw),1):.1f}s/条）")
-
-    # ---- 组装 + 记录溯源字段
-    out = []
-    stats = Counter()
-    for (r, mode, lv, tmoca, tlabel, lg, budget_str), resp in zip(meta, raw):
-        text, obj = parse_response(resp)
-        src_len = len(r["transcript"]) if lg == "zh" else len(r["transcript"].split())
-        new_len = len(text) if lg == "zh" else len(text.split())
-        ratio = new_len / max(src_len, 1)
-        rec = {
-            "sample_id": f'{r["sample_id"]}#{mode}#{len(out):04d}',
-            "speaker": r.get("speaker", r["sample_id"]),
-            "label": tlabel,
-            "transcript": text,
-            "audio_path": None,
-            "source_id": r["sample_id"],
-            "mode": mode,
-            "target_level": lv,
-            "target_moca": tmoca,
-            "source_moca": r.get("moca"),
-            "lang": lg,
-            "len_ratio": round(ratio, 3),
-            "budget": budgets[lv],
-            "atoms": obj.get("atoms"),
-            "plan": obj.get("plan"),
-            "gen_model": (gen_cfg["local_model"] if args.backend in (None, "local") else os.getenv("GEN_MODEL")),
-            "prompt_version": PROMPT_VERSION,
-        }
-        out.append(rec)
-        stats["empty" if not text.strip() else "ok"] += 1
-        if not obj:
-            stats["unparsed_json"] += 1
-        if ratio < 0.4 or ratio > 2.5:
-            stats["len_outlier"] += 1
-
+    out, stats = [], Counter()
     suffix = "toy" if args.dry_run else ds
     out_path = paths["out_root"] / "exp1" / f"generated_{suffix}_{scheme}.jsonl"
-    write_jsonl(out, out_path)
+
+    # 分块生成：每块结束就落盘一次，长任务中断不至于全丢，也方便边跑边看质量
+    chunk = max(args.batch_size, args.chunk)
+    for start in range(0, len(prompts), chunk):
+        part = prompts[start:start + chunk]
+        raw = gen.generate(part) if hasattr(gen, "generate") else [gen(p) for p in part]
+        for (r, mode, lv, tmoca, tlabel, lg, budget_str), resp in zip(
+                meta[start:start + chunk], raw):
+            text, obj = parse_response(resp)
+            src_len = len(r["transcript"]) if lg == "zh" else len(r["transcript"].split())
+            new_len = len(text) if lg == "zh" else len(text.split())
+            ratio = new_len / max(src_len, 1)
+            out.append({
+                "sample_id": f'{r["sample_id"]}#{mode}#{len(out):04d}',
+                "speaker": r.get("speaker", r["sample_id"]),
+                "label": tlabel,
+                "transcript": text,
+                "audio_path": None,
+                "source_id": r["sample_id"],
+                "mode": mode,
+                "target_level": lv,
+                "target_moca": tmoca,
+                "source_moca": r.get("moca"),
+                "lang": lg,
+                "len_ratio": round(ratio, 3),
+                "budget": budgets[lv],
+                "atoms": obj.get("atoms"),
+                "plan": obj.get("plan"),
+                "gen_model": (gen_cfg["local_model"] if args.backend in (None, "local")
+                              else os.getenv("GEN_MODEL")),
+                "prompt_version": PROMPT_VERSION,
+            })
+            stats["empty" if not text.strip() else "ok"] += 1
+            if not obj:
+                stats["unparsed_json"] += 1
+            if ratio < 0.4 or ratio > 2.5:
+                stats["len_outlier"] += 1
+        write_jsonl(out, out_path)
+        dt = time.time() - t0
+        done = len(out)
+        eta = dt / max(done, 1) * (len(prompts) - done) / 60
+        print(f"[gen] {done}/{len(prompts)}  已用 {dt/60:.1f} min  预计剩余 {eta:.1f} min",
+              flush=True)
+    dt = time.time() - t0
     meta_path = out_path.with_suffix(".meta.json")
     meta_path.write_text(json.dumps({
         "dataset": ds, "scheme": scheme, "modes": modes, "delta_moca": delta,
@@ -356,6 +362,7 @@ if __name__ == "__main__":
     ap.add_argument("--lang", choices=["auto", "zh", "en"], default=None)
     ap.add_argument("--backend", choices=["local", "api"], default=None)
     ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--chunk", type=int, default=20, help="每多少条落盘一次（默认 20）")
     ap.add_argument("--thinking", action="store_true", help="允许模型输出思维链（默认关闭）")
     ap.add_argument("--recalibrate-budget", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
