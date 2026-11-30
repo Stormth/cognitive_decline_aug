@@ -290,6 +290,8 @@ def main(args):
     t0 = time.time()
     out, stats = [], Counter()
     suffix = "toy" if args.dry_run else ds
+    if args.tag:
+        suffix += "_" + args.tag
     out_path = paths["out_root"] / "exp1" / f"generated_{suffix}_{scheme}.jsonl"
 
     # 分块生成：每块结束就落盘一次，长任务中断不至于全丢，也方便边跑边看质量
@@ -367,6 +369,7 @@ if __name__ == "__main__":
     ap.add_argument("--backend", choices=["local", "api"], default=None)
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--chunk", type=int, default=20, help="每多少条落盘一次（默认 20）")
+    ap.add_argument("--tag", default="", help="输出文件名后缀，用于 A/B 并存（如 v2）")
     ap.add_argument("--thinking", action="store_true", help="允许模型输出思维链（默认关闭）")
     ap.add_argument("--recalibrate-budget", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
