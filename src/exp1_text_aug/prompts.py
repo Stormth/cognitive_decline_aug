@@ -98,27 +98,56 @@ Return ONLY a JSON object:
 {{"atoms": [...], "plan": "...", "transcript": "..."}}"""
 
 
+def _num(x):
+    """把 '72' / '72.0' / 72 统一成 int；拿不到就返回 None（绝不抛异常）。"""
+    try:
+        return int(float(str(x).strip()))
+    except (TypeError, ValueError):
+        return None
+
+
+EDU_YEARS = [
+    ("文盲", 0), ("未上学", 0), ("小学", 6), ("初中", 9), ("高中", 12), ("中专", 12),
+    ("大专", 15), ("专科", 15), ("本科", 16), ("学士", 16), ("硕士", 19), ("博士", 22),
+]
+
+
+def edu_years(x):
+    """教育年限：TJU-AD 里是"大学专科"这类文本，不是数字。"""
+    n = _num(x)
+    if n is not None:
+        return n
+    s = str(x or "")
+    for k, v in EDU_YEARS:
+        if k in s:
+            return v
+    return None
+
+
 def describe_speaker(rec, lang="zh"):
     """把 age/sex/edu 拼成一句人设；缺字段就退化，不编造。"""
-    age = rec.get("age")
-    sex = rec.get("sex")
-    edu = rec.get("edu")
+    age = _num(rec.get("age"))
+    edu = edu_years(rec.get("edu"))
+    sex_raw = str(rec.get("sex") or "")
+    sex = {"M": "male", "F": "female"}.get(sex_raw.upper()[:1]) if sex_raw else None
     if lang == "zh":
         parts = []
         if age:
-            parts.append(f"{int(age)} 岁")
-        if sex:
-            parts.append({"M": "男性", "F": "女性", "男": "男性", "女": "女性"}.get(str(sex).upper()[:1], str(sex)))
-        if edu:
-            parts.append(f"受教育 {int(edu)} 年")
+            parts.append(f"{age} 岁")
+        if sex_raw:
+            zh_sex = {"male": "男性", "female": "女性"}.get(sex) or \
+                     {"男": "男性", "女": "女性"}.get(sex_raw.strip()[:1])
+            parts.append(zh_sex or sex_raw)
+        if edu is not None:
+            parts.append(f"受教育 {edu} 年")
         return "、".join(parts) if parts else "一位中国老年人"
     parts = []
     if age:
-        parts.append(f"{int(age)} years old")
+        parts.append(f"{age} years old")
     if sex:
-        parts.append({"M": "male", "F": "female"}.get(str(sex).upper()[:1], str(sex)))
-    if edu:
-        parts.append(f"{int(edu)} years of education")
+        parts.append(sex)
+    if edu is not None:
+        parts.append(f"{edu} years of education")
     return ", ".join(parts) if parts else "a Chinese older adult"
 
 
