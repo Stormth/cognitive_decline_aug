@@ -69,16 +69,19 @@
 真实语料(train only)
    │  ① 抽事实原子 + marker（不流畅标记）
    ▼
-marker 统计 ──► ② 按 MoCA 分箱校准"标记预算"（每 100 字次数）
+marker 统计 ──► ② 按 MoCA 分箱校准"标记预算"（每百字速率 → 整段总次数）
    │
    ▼
 ③ 目标状态 = MoCA 分数（不是诊断标签）
    │  ④ CoTAM 三步：原子分解 → 标记增删计划 → 重写
    ▼
-合成文本（附 source_id / target_moca / budget，可追溯）
-   │  ⑤ 过滤：相似度 + atom 保持 + marker 分布 KS + self-BLEU
+⑤ 闭环校验：数一遍实际标记，偏离 >50% 就带着差值重写
+   │
    ▼
-增广训练集 ──► ⑥ 三目标评估（label / binary / moca）+ RER/CI/McNemar
+合成文本（附 source_id / target_moca / budget / 实际 markers，可追溯）
+   │  ⑥ 过滤：相似度 + atom 保持 + marker 分布 KS + self-BLEU
+   ▼
+增广训练集 ──► ⑦ 三目标评估（label / binary / moca）+ RER/CI/McNemar
 ```
 
 **决策 1 · 目标是 MoCA，不是标签。**
@@ -104,6 +107,11 @@ age/sex/edu 原样进 prompt，明确要求"同一个人、同一张图"。
 **决策 6 · 小样本必须内层调参。**
 `src/common/small_sample.py`：训练集内 GroupKFold 选（是否标准化、保留维数 k、正则 C），
 测试集只预测一次。不这么做，1536 维特征在 238 样本上会退化到 AUC 0.48。
+
+**决策 7 · 标记数要闭环校验，不能只写在 prompt 里。**
+LLM 对"重复 4 次"这类**数量**指令执行很差（实测只出 0–0.8 次）。
+生成后立刻按同一套正则数一遍，偏离容差 >50% 就带着"实际 vs 目标"重写一次；
+落盘时同时保存 `budget_total` 与 `markers` 实际计数，可审计、可做消融。
 
 ---
 
