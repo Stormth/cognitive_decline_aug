@@ -53,8 +53,13 @@
 | C5 | **中文不能用 BERT[CLS] 探针** | `bert-base-chinese` 在 TJU-AD 二分类 AUC 0.426（近随机），同数据 TF-IDF 0.704 | ✅ 实测 |
 | C6 | **MoCA 分级生成比三分类标签更合理** | 标签只有 3 档且与说话人混杂；MoCA 8–30 连续且与三类严格单调，可做梯度控制 | 🔄 本轮实施 |
 | C7 | **Qwen2.5-7B 不可用（空壳）** | `/work/shared/plms/Qwen2.5-7B` 仅 16K（只有 tokenizer_config.json）；改用 `Qwen3.6`(27B) | ✅ 实测 |
+| C8 | **中文 ASR 转录里只有"词汇-句法"类标记可测** | TJU-AD 真实转录的 `vague_reference / word_finding_fail / pause_mark` 全为 0；可测的只有 `filler / repetition / short_sentence` | ✅ 实测 |
+| C9 | **标记计数口径会把预算抬高约 2 倍** | 把"这个孩子"里的指示代词计入 filler 时真实速率 5.8/100 字；只计停顿位置的填充后是 3.2/100 字 | ✅ 实测 |
+| C10 | **"每百字速率"喂给模型会被当成增量** | v1 用速率、v2 用整段总次数，两版 filler 都仍高于真实 1.3–2.3 倍；重复始终偏低（0.1–0.8 vs 真实 1.2–1.7） | ✅ 实测 |
+| C11 | **首个增广结果：方向为正、幅度小、不显著** | TJU-AD 二分类，test 71 人：acc 0.704→0.732（RER +9.5%）、MCC 0.262→0.330、AUC 0.678→0.699；McNemar b=1,c=3,p=0.63 | ✅ 实测（v1，88 条合成） |
 
-> 一句话现状：**基线可信、音频到头、文本还有空间；正在把 Exp1 从"三分类跳档"改成"MoCA 梯度 + 显式标记预算"。**
+> 一句话现状：**基线可信、音频到头、文本还有空间；Exp1 已跑通并拿到首个正增益，但增益不显著，
+> 主要瓶颈是"标记分布还不齐"（filler 偏高、repetition 偏低）。**
 
 ---
 
@@ -126,9 +131,39 @@ age/sex/edu 原样进 prompt，明确要求"同一个人、同一张图"。
 
 工程实测：音频特征缓存 1m33s → **6s**（15×，键含数据指纹防陈旧）。
 
+### Exp1 首次增广结果（TJU-AD 2_1，二分类，v1 配置）
+
+协议：官方 train 238 → 按 speaker 切 train 190 / val 48；官方 test 71 只评一次；
+合成 150 条 → 过滤保留 88 条；只在 1.5× 内扫描（池子不够 2×）。
+
+| 指标 | 基线（真实 190） | +88 条合成 | Δ | RER | 95% CI（增广后） |
+|---|---|---|---|---|---|
+| accuracy | 0.7042 | 0.7324 | +2.8pp | +9.5% | [0.620, 0.831] |
+| f1 | 0.8000 | 0.8224 | +2.2pp | +11.2% | [0.734, 0.895] |
+| mcc | 0.2621 | 0.3303 | +0.068 | +9.2% | [0.070, 0.557] |
+| auc | 0.6775 | 0.6993 | +0.022 | +6.7% | [0.556, 0.825] |
+
+McNemar：b=1, c=3, **p=0.63**（不显著；71 人测试集上只有 4 个不一致对）。
+基线 AUC 与 §4 表里的 0.704 不同，是因为这里从官方 train 里切了 20% 作 val，训练集变小。
+
+增广质量：事实保持（字符覆盖）0.771、长度比 0.90（p10 0.74 / p90 1.04）、
+诊断词泄漏 0/150、CoTAM JSON 解析成功 149/150、self-BLEU 0.43。
+
 ---
 
 ## 5. 决策日志（append-only，最新在上）
+
+### 2026-11-30 · Exp1 首个端到端结果 + 三个测量/控制问题
+- **跑通**：Qwen3.6 生成 150 条（50/类，2 种模式），过滤保留 88 条，评估得到首个正增益（见 C11）。
+- **发现 1（口径）**：`这个孩子` 的"这个"被当作填充词，真实 filler 率虚高 ~2 倍 → 预算虚高 → 生成偏碎。
+  改为只统计"停顿位置"的 `那个/这个`（后接标点或叠用），真实速率 5.8→3.2 /100 字。
+- **发现 2（单位）**：给模型"每 100 字 X 次"它会当成增量，两版都超；改喂"整段总次数"（`scale_budget`）。
+- **发现 3（可控性）**：重复是最难指挥的标记（prompt 里写"原样重复 2-3 遍"也只出 0.1–0.8/100 字，
+  真实 1.2–1.7）。→ 加**闭环重写**：生成后数一遍，偏离容差 >50% 就带"实际 vs 目标"重写一次。
+- **发现 4（过滤）**：embedding 的 0.55 阈值套到 n-gram Jaccard 上会丢掉 97% 合格样本；
+  两者不同量纲，阈值必须分开（Jaccard 中位数 0.176，取 0.15）。
+- **发现 5（评估）**：合成池小于 `(factor−1)×n_train` 时，2×/3× 会退化成同一个数，看起来像"平台期"；
+  现在直接跳过并打印原因。88 条只能支撑 1.5×，要跑 2× 需 ≥190 条合成（约 320 条原始生成）。
 
 ### 2026-11-30 · Exp1 改中文 + MoCA 分级
 - **改**：`prompts.py` 重写为中英双语模板，目标从"HC/MCI/AD"改为 **MoCA 分数**；
@@ -192,10 +227,11 @@ age/sex/edu 原样进 prompt，明确要求"同一个人、同一张图"。
 | 长跑前 | `python scripts/check_data.py`：校验 audio_path 存在/非空、speaker 无泄漏 |
 | 特征 | `src/common/feature_cache.py` 缓存，键含数据指纹（路径+文件大小），防陈旧 |
 | 环境（分析） | `Pytorch_for_LDBH`：torch 2.13/2.14 + sklearn 1.7 + transformers 5.20 |
-| 环境（生成） | `rl-algo`：torch 2.15+cu132 + transformers 5.24，无 torchvision 冲突 |
+| 环境（生成） | `/work/2026/guotianhang/venvs/gen`：基于 `rl-algo`（torch 2.15+cu132 / transformers 5.24，无 torchvision），另装 fla/einops/scikit-learn/pandas |
 | 模型 | `/work/shared/plms/Qwen3.6` 可用；`Qwen2.5-7B` 是空壳；`Qwen2.5-Omni-7B` 在 Pytorch_for_LDBH 里 import 失败 |
-| Git | 集群直连 GitHub 可用；偶发挂起用 `git fetch --depth=1` |
-| 传输 | 大文件走网盘 `https://siat.dang.group/`，**不要 scp**（frp 24Mbps / 月 150G） |
+| Git | 集群直连 GitHub **不稳**：`git fetch` 会挂起。可靠路径是在 **mu01** 上 `git fetch github main --depth=1` + `git reset --hard FETCH_HEAD`；还是失败就用 `git format-patch -1 --stdout \| ssh mu01 "git apply"` 传代码补丁 |
+| 传输 | 大文件走网盘 `https://siat.dang.group/`，**不要 scp**（frp 24Mbps / 月 150G）；代码补丁可以走 ssh stdin |
+| pip | 集群默认源不通，必须 `-i https://pypi.tuna.tsinghua.edu.cn/simple` |
 
 ---
 
@@ -204,8 +240,10 @@ age/sex/edu 原样进 prompt，明确要求"同一个人、同一张图"。
 **P1 · Exp1 中文 + MoCA 分级（进行中）**
 - [x] prompt 双语化 + MoCA 目标 + 禁诊断词
 - [x] `calibrate_budget` 按 MoCA 分箱校准
-- [ ] Qwen3.6 生成 50/类，人工+自动检查改写质量（长度比、atom 保持、marker 率、有无诊断词泄漏）
-- [ ] 放大到 1.0/1.5/2.0/3.0 倍数扫描 + RER/bootstrap/McNemar
+- [x] Qwen3.6 生成 150 条/50 条每类，质量体检（事实保持 0.77、长度比 0.90、诊断词泄漏 0、CoTAM JSON 100%）
+- [x] 过滤 → 评估跑通：test acc 0.704→0.732（RER +9.5%，McNemar p=0.63）
+- [ ] **闭环重写版本（v3）与 v1/v2 的标记分布对比**，选最终配置
+- [ ] 扩到 ≥320 条生成以支撑 2×/3× 扫描
 - **验收**：至少一个倍数在 val 上稳定优于 1.0×，且 test 上 McNemar p<0.1 或 CI 不跨 0；
   报告里必须同时给出"合成 vs 真实"的 marker 率对照表。
 

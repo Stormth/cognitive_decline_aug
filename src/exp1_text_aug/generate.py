@@ -244,6 +244,10 @@ def _assemble(texts, meta, budgets, gen_cfg, args, stats):
     stats.clear()
     out = []
     for text, (r, mode, lv, tmoca, tlabel, lg, abs_budget) in zip(texts, meta):
+        # 分块落盘时 texts 里还有未生成的位置（空串），不能当成样本写出去，
+        # 否则文件里混一半空 transcript，体检时长度比会假性塌到 0.25
+        if not (text or "").strip():
+            continue
         src_len = len(r["transcript"]) if lg == "zh" else len(r["transcript"].split())
         new_len = len(text) if lg == "zh" else len(text.split())
         ratio = new_len / max(src_len, 1)
@@ -269,7 +273,7 @@ def _assemble(texts, meta, budgets, gen_cfg, args, stats):
                           else os.getenv("GEN_MODEL")),
             "prompt_version": PROMPT_VERSION,
         })
-        stats["empty" if not text.strip() else "ok"] += 1
+        stats["ok"] += 1
         if ratio < 0.4 or ratio > 2.5:
             stats["len_outlier"] += 1
     return out
