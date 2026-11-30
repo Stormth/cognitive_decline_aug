@@ -62,8 +62,9 @@ def main(args):
     fc = cfg["filter"]
     paths = load_paths("local" if args.dry_run else None)
     ds = args.dataset or cfg["dataset"]
-    gen_path = (paths["out_root"] / "exp1" /
-                f"generated_{'toy' if args.dry_run else ds}_{cfg['generation'].get('target_scheme','moca')}.jsonl")
+    gen_path = Path(args.gen) if args.gen else (
+        paths["out_root"] / "exp1" /
+        f"generated_{'toy' if args.dry_run else ds}_{cfg['generation'].get('target_scheme','moca')}.jsonl")
     records = read_jsonl(gen_path)
     synth = [r for r in records if r.get("source_id")]
     print(f"合成样本 {len(synth)}（{gen_path.name}）")
@@ -140,7 +141,8 @@ def main(args):
     sb = self_bleu([r["transcript"] for r in kept])
     print(f"self-BLEU={sb:.3f} (阈值 {fc['max_self_bleu']})")
 
-    out_path = paths["out_root"] / "exp1" / f"filtered_{'toy' if args.dry_run else ds}.jsonl"
+    tag = f"_{args.out_tag}" if args.out_tag else ""
+    out_path = paths["out_root"] / "exp1" / f"filtered_{'toy' if args.dry_run else ds}{tag}.jsonl"
     write_jsonl(kept, out_path)
     print(f"最终 {len(kept)} 条 -> {out_path}")
 
@@ -152,6 +154,8 @@ if __name__ == "__main__":
     ap.add_argument("--sim-backend", choices=["embed", "ngram"], default="ngram",
                     help="embed 需要能下载 sentence-transformers 模型；ngram 离线可用")
     ap.add_argument("--min-atom-overlap", type=float, default=0.55)
+    ap.add_argument("--gen", default=None, help="合成样本文件（默认 generated_<ds>_<scheme>.jsonl）")
+    ap.add_argument("--out-tag", default="", help="输出文件名后缀")
     ap.add_argument("--min-sim", type=float, default=None, help="相似度下限（ngram 默认 0.15）")
     ap.add_argument("--max-sim", type=float, default=None, help="相似度上限（ngram 默认 0.95）")
     ap.add_argument("--dry-run", action="store_true")
