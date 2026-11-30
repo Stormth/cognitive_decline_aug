@@ -164,6 +164,11 @@ def main(args):
     rows = []
     for f in factors:
         n_add = int(len(train) * max(0.0, f - 1.0))
+        # 合成池不够就不要假装跑到该倍数：否则 2.0/3.0 会退化成同一个数，
+        # 报告里看起来"平台期"，实际是没样本。
+        if synth and n_add > len(synth):
+            print(f"  factor={f:<4} 跳过：需要 {n_add} 条，合成池只有 {len(synth)} 条")
+            continue
         scores = []
         for s in seeds:
             add = sample_synth(synth, n_add, s, target) if n_add > 0 else []
