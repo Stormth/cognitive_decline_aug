@@ -102,7 +102,7 @@ def main(args):
     # 相似度阈值：embedding 余弦和 n-gram Jaccard 不是一个量纲，必须分开设。
     # 用 0.55 去卡 Jaccard 会把 97% 的合格改写全丢掉（实测 3/150）。
     if args.sim_backend == "ngram":
-        lo = args.min_sim if args.min_sim is not None else 0.25
+        lo = args.min_sim if args.min_sim is not None else 0.15
         hi = args.max_sim if args.max_sim is not None else 0.95
     else:
         lo = args.min_sim if args.min_sim is not None else fc["min_similarity"]
@@ -152,7 +152,7 @@ if __name__ == "__main__":
     ap.add_argument("--sim-backend", choices=["embed", "ngram"], default="ngram",
                     help="embed 需要能下载 sentence-transformers 模型；ngram 离线可用")
     ap.add_argument("--min-atom-overlap", type=float, default=0.55)
-    ap.add_argument("--min-sim", type=float, default=None, help="相似度下限（ngram 默认 0.25）")
+    ap.add_argument("--min-sim", type=float, default=None, help="相似度下限（ngram 默认 0.15）")
     ap.add_argument("--max-sim", type=float, default=None, help="相似度上限（ngram 默认 0.95）")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())
