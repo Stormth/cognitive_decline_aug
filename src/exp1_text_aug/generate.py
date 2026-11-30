@@ -204,6 +204,77 @@ def _label_from_moca(moca, label_map):
     return 2
 
 
+# ------------------------------------------------------------------ 闭环控制
+# 只在生成后可测量、且对判别真正重要的两个标记上做闭环：填充词、重复。
+# 做法：数一遍实际次数，偏离预算超过容差就带着"实际 vs 目标"让它再改一版。
+# 为什么需要：单靠 prompt 里的预算数字，模型执行得很不稳定（实测重复次数常年为 0）。
+ENFORCE_KEYS = ("filler", "repetition")
+
+
+def marker_deviation(text, abs_budget, lang, tol=0.5):
+    """返回 {marker: (实际, 目标)}；在容差内返回空 dict。"""
+    if not text or not abs_budget:
+        return {}
+    from ..data.markers import extract_markers
+    m = extract_markers(text, lang)
+    dev = {}
+    for k in ENFORCE_KEYS:
+        tgt = abs_budget.get(k, 0)
+        if tgt <= 0:
+            continue
+        act = int(m.get(k, 0))
+        if abs(act - tgt) / max(tgt, 1) > tol:
+            dev[k] = (act, tgt)
+    return dev
+
+
+def _repair_prompt(base, prev_text, dev, lang):
+    NAME = {"filler": "填充词（嗯/呃/啊，以及停顿位置的“这个/那个”）",
+            "repetition": "原样重复（同一个词或短语连说 2-3 遍）"}
+    lines = [f"{NAME.get(k, k)}：上一版 {a} 次，目标 {t} 次" for k, (a, t) in dev.items()]
+    tail = ("\n\n---\n上一版输出：\n" + prev_text[:1500] +
+            "\n\n这一版的标记数量不符合要求：\n- " + "\n- ".join(lines) +
+            "\n\n请重写一遍：只调整这些标记的数量，事实原子、长度、说话人都不变；"
+            "仍然不要出现诊断词，不要分点。只输出 JSON。")
+    return base + tail
+
+
+def _assemble(texts, meta, budgets, gen_cfg, args, stats):
+    """把生成文本 + 元信息组装成落盘记录（可重复调用，用于分块写与重写后刷新）。"""
+    stats.clear()
+    out = []
+    for text, (r, mode, lv, tmoca, tlabel, lg, abs_budget) in zip(texts, meta):
+        src_len = len(r["transcript"]) if lg == "zh" else len(r["transcript"].split())
+        new_len = len(text) if lg == "zh" else len(text.split())
+        ratio = new_len / max(src_len, 1)
+        from ..data.markers import extract_markers
+        m = extract_markers(text, lg) if text.strip() else {}
+        out.append({
+            "sample_id": f'{r["sample_id"]}#{mode}#{len(out):04d}',
+            "speaker": r.get("speaker", r["sample_id"]),
+            "label": tlabel,
+            "transcript": text,
+            "audio_path": None,
+            "source_id": r["sample_id"],
+            "mode": mode,
+            "target_level": lv,
+            "target_moca": tmoca,
+            "source_moca": r.get("moca"),
+            "lang": lg,
+            "len_ratio": round(ratio, 3),
+            "budget_rate": budgets[lv],
+            "budget_total": abs_budget,
+            "markers": {k: int(m.get(k, 0)) for k in ("filler", "repetition", "short_sentence")},
+            "gen_model": (gen_cfg["local_model"] if args.backend in (None, "local")
+                          else os.getenv("GEN_MODEL")),
+            "prompt_version": PROMPT_VERSION,
+        })
+        stats["empty" if not text.strip() else "ok"] += 1
+        if ratio < 0.4 or ratio > 2.5:
+            stats["len_outlier"] += 1
+    return out
+
+
 # ------------------------------------------------------------------ 主流程
 def main(args):
     cfg = load_exp("exp1_text_aug")
@@ -289,6 +360,7 @@ def main(args):
 
     t0 = time.time()
     out, stats = [], Counter()
+    texts = [""] * len(prompts)     # 先按位置存，便于闭环重写时回填
     suffix = "toy" if args.dry_run else ds
     if args.tag:
         suffix += "_" + args.tag
@@ -299,44 +371,50 @@ def main(args):
     for start in range(0, len(prompts), chunk):
         part = prompts[start:start + chunk]
         raw = gen.generate(part) if hasattr(gen, "generate") else [gen(p) for p in part]
-        for (r, mode, lv, tmoca, tlabel, lg, abs_budget), resp in zip(
-                meta[start:start + chunk], raw):
-            text, obj = parse_response(resp)
-            src_len = len(r["transcript"]) if lg == "zh" else len(r["transcript"].split())
-            new_len = len(text) if lg == "zh" else len(text.split())
-            ratio = new_len / max(src_len, 1)
-            out.append({
-                "sample_id": f'{r["sample_id"]}#{mode}#{len(out):04d}',
-                "speaker": r.get("speaker", r["sample_id"]),
-                "label": tlabel,
-                "transcript": text,
-                "audio_path": None,
-                "source_id": r["sample_id"],
-                "mode": mode,
-                "target_level": lv,
-                "target_moca": tmoca,
-                "source_moca": r.get("moca"),
-                "lang": lg,
-                "len_ratio": round(ratio, 3),
-                "budget_rate": budgets[lv],
-                "budget_total": abs_budget,
-                "atoms": obj.get("atoms"),
-                "plan": obj.get("plan"),
-                "gen_model": (gen_cfg["local_model"] if args.backend in (None, "local")
-                              else os.getenv("GEN_MODEL")),
-                "prompt_version": PROMPT_VERSION,
-            })
-            stats["empty" if not text.strip() else "ok"] += 1
-            if not obj:
-                stats["unparsed_json"] += 1
-            if ratio < 0.4 or ratio > 2.5:
-                stats["len_outlier"] += 1
+        for j, resp in enumerate(raw):
+            text, _ = parse_response(resp)
+            texts[start + j] = text
+        out = _assemble(texts, meta, budgets, gen_cfg, args, stats)
         write_jsonl(out, out_path)
         dt = time.time() - t0
-        done = len(out)
+        done = min(start + chunk, len(prompts))
         eta = dt / max(done, 1) * (len(prompts) - done) / 60
         print(f"[gen] {done}/{len(prompts)}  已用 {dt/60:.1f} min  预计剩余 {eta:.1f} min",
               flush=True)
+
+    # ---- 闭环：标记数偏离预算超过 tol 的，带着"实际 vs 目标"再改一版
+    if args.marker_retry > 0 and not args.dry_run:
+        for rnd in range(args.marker_retry):
+            bad = []
+            for i, (r, mode, lv, tmoca, tlabel, lg, abs_budget) in enumerate(meta):
+                dev = marker_deviation(texts[i], abs_budget, lg, args.marker_tol)
+                if dev:
+                    bad.append((i, dev))
+            if not bad:
+                print("[retry] 全部落在容差内，无需重写")
+                break
+            print(f"[retry] 第 {rnd+1} 轮：{len(bad)}/{len(prompts)} 条偏离容差，重写", flush=True)
+            rep_prompts = []
+            for i, dev in bad:
+                rep_prompts.append(_repair_prompt(prompts[i], texts[i], dev, meta[i][5]))
+            for s in range(0, len(rep_prompts), chunk):
+                part = rep_prompts[s:s + chunk]
+                raw = gen.generate(part) if hasattr(gen, "generate") else [gen(p) for p in part]
+                for j, resp in enumerate(raw):
+                    txt, _ = parse_response(resp)
+                    if txt.strip():
+                        texts[bad[s + j][0]] = txt
+                print(f"[retry] {min(s+chunk, len(rep_prompts))}/{len(rep_prompts)}", flush=True)
+            out = _assemble(texts, meta, budgets, gen_cfg, args, stats)
+            write_jsonl(out, out_path)
+        # 重写后再统计一次偏离
+        still = sum(1 for i, m in enumerate(meta)
+                    if marker_deviation(texts[i], m[6], m[5], args.marker_tol))
+        stats["marker_off_after_retry"] = still
+        print(f"[retry] 重写后仍偏离：{still}/{len(prompts)}")
+
+    out = _assemble(texts, meta, budgets, gen_cfg, args, stats)
+    write_jsonl(out, out_path)
     dt = time.time() - t0
     meta_path = out_path.with_suffix(".meta.json")
     meta_path.write_text(json.dumps({
@@ -370,6 +448,8 @@ if __name__ == "__main__":
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--chunk", type=int, default=20, help="每多少条落盘一次（默认 20）")
     ap.add_argument("--tag", default="", help="输出文件名后缀，用于 A/B 并存（如 v2）")
+    ap.add_argument("--marker-retry", type=int, default=1, help="闭环重写轮数（0=关闭）")
+    ap.add_argument("--marker-tol", type=float, default=0.5, help="标记数允许的相对偏差")
     ap.add_argument("--thinking", action="store_true", help="允许模型输出思维链（默认关闭）")
     ap.add_argument("--recalibrate-budget", action="store_true")
     ap.add_argument("--dry-run", action="store_true")

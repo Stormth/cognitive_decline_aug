@@ -44,9 +44,15 @@ def level_from_label(label):
 
 # 中英双语表面形式（粗略正则，供初筛；正式研究需人工/临床审核）
 FILLERS_EN = r"\b(um|uh|erm|er|ah|well|you know|I mean)\b"
-# 中文填充词：只收"争取时间"的词，不收"然后"这类正常连接词
-# （"然后"在图片描述里几乎每句都有，收进来会把预算抬高 3 倍，逼模型堆砌）
-FILLERS_ZH = r"(嗯+|呃+|啊+|那个|这个|就是|怎么讲|这么说吧)"
+# 中文填充词分两类，必须分开数：
+#   core  : 嗯/呃/啊 —— 纯粹的拖延音
+#   demon : 那个/这个 —— 只有出现在停顿位置（后面紧跟标点/省略号/再来一个"那个"）才算填充，
+#           "这个孩子"里的"这个"是指示代词，不是不流畅
+# 不分开数的后果：预算被系统性高估（实测真实语料虚高 ~60%），
+# 模型按虚高预算插入，生成文本比真人更碎。
+FILLER_CORE_ZH = r"(嗯+|呃+|啊+|哦+)"
+FILLER_DEMON_ZH = r"(?:那个|这个)(?=[，。、…？！]|(?:那个|这个))"
+FILLERS_ZH = FILLER_CORE_ZH + "|" + FILLER_DEMON_ZH
 VAGUE_EN = r"\b(thing|stuff|something|that thing|over there)\b"
 VAGUE_ZH = r"(那个东西|这个东西|什么的|之类的|那边)"
 PAUSE_MARK = r"(\.\.\.|\.\s*\.|——|…|<pause>)"
