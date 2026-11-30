@@ -16,9 +16,37 @@ MARKER_FAMILIES = {
     "temporal_proxy": ["pause_mark", "filled_pause_mark", "prolongation_mark"],
 }
 
+# ---------------------------------------------------------------- MoCA 分带
+# 临床常用分带（教育年限 <12 年通常 +1 分校正）。这里只用于"目标严重度"的
+# 粗粒度描述与分箱统计，**不用于临床诊断**。
+BANDS = [
+    (26, "正常", "cognitively normal", 0),
+    (18, "轻度受损", "mild impairment", 1),
+    (10, "中度受损", "moderate impairment", 2),
+    (0, "重度受损", "severe impairment", 3),
+]
+LABEL_TO_LEVEL = {0: 0, 1: 1, 2: 3}
+
+
+def moca_band(moca):
+    """MoCA 分数 -> (中文名, 英文名, 等级 0-3)。None 返回 (None, None, None)。"""
+    if moca is None:
+        return None, None, None
+    for lo, zh, en, lv in BANDS:
+        if moca >= lo:
+            return zh, en, lv
+    return BANDS[-1][1], BANDS[-1][2], BANDS[-1][3]
+
+
+def level_from_label(label):
+    """只有三分类标签、没有 MoCA 时的退化映射（0 正常 / 1 MCI / 2 痴呆）。"""
+    return LABEL_TO_LEVEL.get(int(label), 1)
+
 # 中英双语表面形式（粗略正则，供初筛；正式研究需人工/临床审核）
 FILLERS_EN = r"\b(um|uh|erm|er|ah|well|you know|I mean)\b"
-FILLERS_ZH = r"(嗯|啊|呃|那个|这个|就是|然后)"
+# 中文填充词：只收"争取时间"的词，不收"然后"这类正常连接词
+# （"然后"在图片描述里几乎每句都有，收进来会把预算抬高 3 倍，逼模型堆砌）
+FILLERS_ZH = r"(嗯+|呃+|啊+|那个|这个|就是|怎么讲|这么说吧)"
 VAGUE_EN = r"\b(thing|stuff|something|that thing|over there)\b"
 VAGUE_ZH = r"(那个东西|这个东西|什么的|之类的|那边)"
 PAUSE_MARK = r"(\.\.\.|\.\s*\.|——|…|<pause>)"
@@ -28,8 +56,41 @@ def _count(pattern, text, flags=re.I):
     return len(re.findall(pattern, text, flags=flags))
 
 
-def extract_markers(text, lang="en"):
+def detect_lang(text):
+    """按汉字占比判断语种：中文口语转录里常混英文词，用比例而不是"有没有"。
+
+    阈值 0.15：ASR 中文转录中偶尔出现"CT""OK"等，但不会到 15%。
+    """
+    if not text:
+        return "en"
+    cjk = len(re.findall(r"[\u4e00-\u9fa5]", text))
+    return "zh" if cjk / max(len(text), 1) >= 0.15 else "en"
+
+
+def _zh_repeats(text):
+    """中文重复：同一字连说。区分"叠词"与"卡顿"。
+
+    "妈妈/爸爸/看看/慢慢"是正常词汇；"这这这这/我我"才是卡顿。
+    规则：连续 ≥3 次一律算卡顿；连续 2 次时排除常用叠词字表。
+    （这是代理指标，正式结论需人工核验。）
+    """
+    REDUP_OK = set("妈爸爷奶哥姐弟妹宝娃谢试看慢常渐刚稍仅偏恰悄默轻静淡微每各"
+                   "天人们处星样点分秒年日月家户伯叔姨舅嫂婶公婆儿女孙甥侄")
+    hits = 0
+    for m in re.finditer(r"([\u4e00-\u9fa5])\1+", text):
+        ch, run = m.group(1), len(m.group(0))
+        if run >= 3:
+            if ch not in "嗯呃啊哦噢呀哈":
+                hits += 1
+        elif ch not in REDUP_OK:
+            hits += 1
+    return hits
+
+
+def extract_markers(text, lang=None):
     """从单条转录抽取 marker 计数（粗略版）。返回 dict[str, int]。"""
+    if lang is None:
+        lang = detect_lang(text)
     words = re.findall(r"\b\w+\b", text) if lang == "en" else list(re.sub(r"\s", "", text))
     nwords = max(len(words), 1)
     sentences = [s for s in re.split(r"[.!?。！？]", text) if s.strip()]
@@ -38,8 +99,11 @@ def extract_markers(text, lang="en"):
 
     m = Counter()
     # lexical
-    repeated = re.findall(r"\b(\w+)\s+\1\b", text, flags=re.I) if lang == "en" else []
-    m["repetition"] = len(repeated)
+    if lang == "en":
+        repeated = re.findall(r"\b(\w+)\s+\1\b", text, flags=re.I)
+        m["repetition"] = len(repeated)
+    else:
+        m["repetition"] = _zh_repeats(text)
     m["filler"] = _count(fillers, text)
     m["vague_reference"] = _count(vague, text)
     m["word_finding_fail"] = _count(r"\b(can't remember|forgot|what's it called)\b", text) + \
@@ -64,26 +128,83 @@ def extract_markers(text, lang="en"):
     return dict(m)
 
 
-def marker_rates(records, text_col="transcript", lang="en"):
-    """聚合语料的 marker 每百词速率，用于分布匹配。"""
+MARKER_KEYS = ["filler", "repetition", "vague_reference", "word_finding_fail",
+               "self_repair_fail", "short_sentence", "pause_mark"]
+
+
+def marker_rates(records, text_col="transcript", lang=None):
+    """语料级 marker 速率：中文按每 100 字，英文按每 100 词。
+
+    逐条先算"该条的长度归一流率"，再对语料取平均——避免长录音主导均值。
+    """
     agg = Counter()
+    n_rec = 0
     for r in records:
-        m = extract_markers(r[text_col], lang)
-        nw = m.pop("_nwords", 1)
+        txt = r.get(text_col) or ""
+        if not txt.strip():
+            continue
+        lg = lang or detect_lang(txt)
+        m = extract_markers(txt, lg)
+        nw = max(m.pop("_nwords", 1), 1)
         for k, v in m.items():
             agg[k] += v / nw * 100
-    n = max(len(records), 1)
+        n_rec += 1
+    n = max(n_rec, 1)
     return {k: v / n for k, v in agg.items()}
 
 
+def calibrate_budget(records, lang=None, keys=None, round_to=0.5, moca_col="moca",
+                     label_col="label", min_group=5):
+    """按 MoCA 分箱从真实语料估"标记预算"（每 100 字/词的次数）。
+
+    为什么不用手写常数：不同语料的口语密度差一倍以上，手写预算会让
+    生成文本要么全无标记、要么满屏"嗯"。用真实分箱均值做锚点，
+    生成分布与真实分布才可比，过滤阶段的 KS 检验才有意义。
+
+    返回 (budget_by_level, stats)。level 0-3 对应正常/轻度/中度/重度；
+    某档样本不足 min_group 时退回全体均值。
+    """
+    keys = keys or MARKER_KEYS
+    overall = marker_rates(records, lang=lang)
+    groups = {0: [], 1: [], 2: [], 3: []}
+    for r in records:
+        if not (r.get("transcript") or "").strip():
+            continue
+        m = r.get(moca_col)
+        if m is not None:
+            lv = moca_band(float(m))[2]
+        else:
+            lv = level_from_label(r.get(label_col, 1))
+        groups[lv].append(r)
+
+    out, stats = {}, {}
+    for lv, recs in groups.items():
+        if len(recs) >= min_group:
+            rates = marker_rates(recs, lang=lang)
+            stats[lv] = len(recs)
+        else:
+            rates = overall
+            stats[lv] = 0  # 0 表示该档样本不足、用了全局均值
+        out[lv] = {k: (round(rates.get(k, 0.0) / round_to) * round_to) for k in keys}
+    return out, stats
+
+
 def marker_budget_prompt(budget, lang="en"):
-    """把标记预算转成 prompt 片段。"""
+    """把标记预算转成 prompt 片段（中文按"每 100 字"，英文按"每 100 词"）。"""
+    items = [(k, v) for k, v in budget.items() if v and v > 0]
+    if not items:
+        return ""
     if lang == "en":
         return ("Include approximately the following discourse markers per 100 words: "
-                + ", ".join(f"{v}×{k.replace('_',' ')}" for k, v in budget.items())
+                + ", ".join(f"{v:g}x {k.replace('_', ' ')}" for k, v in items)
                 + ". Do not exaggerate or caricature.")
-    return ("每 100 词大约包含以下标记：" +
-            "，".join(f"{v} 次{k}" for k, v in budget.items()) + "。不要夸张或卡通化。")
+    NAME_ZH = {"filler": "填充词(嗯/就是/这个)", "repetition": "重复(同一短语/字连说)",
+               "vague_reference": "模糊指称(那个东西)", "word_finding_fail": "找词失败(想不起来/叫什么来着)",
+               "self_repair_fail": "未完成的自我修正(不对/说错了)", "short_sentence": "短句/半截句",
+               "pause_mark": "停顿标记(……)"}
+    return ("每 100 字大约出现：" +
+            "；".join(f"{NAME_ZH.get(k, k)} {v:g} 次" for k, v in items) +
+            "。不要为凑数量堆砌标记。")
 
 
 def ks_stat(rates_a, rates_b):

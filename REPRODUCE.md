@@ -309,24 +309,39 @@ python -m scripts.acoustic_report --dataset tjuad_2_1     # Spearman+置换检�
 
 编辑 `configs/exp1_text_aug.yaml`：
 
-- **本地模型（推荐，4090 够）**：`backend: local`，`local_model: Qwen/Qwen2.5-7B-Instruct`
+- **本地模型（推荐）**：`backend: local`，`local_model: /work/shared/plms/Qwen3.6`
+  （27B，bf16 约 54G，需 4–6 张 4090D；`Qwen2.5-7B` 目录是空壳，别用）
 - **API**：`backend: api`，并配好 API base/key（见 `generate.py` 对应分支）
+- **环境**：生成用 `rl-algo`（transformers 5.24，无 torchvision 冲突）；
+  `Pytorch_for_LDBH` 的 torchvision 与 torch 版本不匹配，import 多模态模型会报
+  `operator torchvision::nms does not exist`
 
-中文数据集需改两处：
-- `prompt` 里的语言相关字段
-- `filter.embed_model` 换成 `BAAI/bge-small-zh`（英文是 all-MiniLM-L6-v2）
+```bash
+P=/work/2026/guotianhang/.conda/envs/rl-algo/bin/python
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5 $P -m src.exp1_text_aug.generate \
+    --dataset tjuad_2_1 --limit-per-target-class 50 --batch-size 4
+```
 
 ### 4.2 执行
 
 ```bash
-python -m src.exp1_text_aug.generate --config configs/exp1_text_aug.yaml
-python -m src.exp1_text_aug.filter   --config configs/exp1_text_aug.yaml
-python -m src.exp1_text_aug.evaluate --config configs/exp1_text_aug.yaml
+python -m src.exp1_text_aug.generate --dataset tjuad_2_1 --limit-per-target-class 50
+python -m src.exp1_text_aug.filter   --dataset tjuad_2_1 --sim-backend ngram
+python -m src.exp1_text_aug.evaluate
 ```
 
-- `generate`：CoTAM 属性分解 + LSLP（label-preserved / label-switched）生成反事实文本
-- `filter`：嵌入相似度 + marker 分布 KS 检验 + self-BLEU 过滤（防"太干净"或"卡通化"）
+- `generate`：CoTAM 属性分解 + 目标 MoCA 分级；模式 `label_preserved` / `label_switched` /
+  `severity_graded`；标记预算按 MoCA 分箱从**训练集**实时校准，逐条落盘
+- `filter`：相似度（embed 或离线 ngram）+ atom 保持 + marker 分布 KS + self-BLEU
 - `evaluate`：增广倍数扫描（1×/1.5×/2×/3×，**只在验证集选**），多种子 mean±std + RER + McNemar
+
+产出与溯源：
+
+```
+outputs/exp1/generated_tjuad_2_1_moca.jsonl      # 合成样本（含 source_id/target_moca/budget）
+outputs/exp1/generated_tjuad_2_1_moca.meta.json  # 本次用到的预算、模型、质量统计
+outputs/exp1/filtered_tjuad_2_1.jsonl            # 过滤后
+```
 
 输出示例：
 ```
@@ -360,14 +375,17 @@ nvi                          # 监控 GPU
 
 ## 现在的状态与下一步
 
+**完整状态与决策日志见 [`README.md`](README.md) §2 / §5 / §8。** 这里只留一张速查表：
+
 | 实验 | 状态 | 本手册对应 |
 |---|---|---|
-| 数据预处理 | ✅ ADReSS / NCMMSC 已跑通（共享数据，无需申请） | Step 2 |
-| Exp0 文本基线 | ✅ ADReSS 官方划分（108/48）：acc 0.729 / f1 0.723 / mcc 0.459 / auc 0.790，CI [0.604, 0.854] | Step 3 |
-| Exp0 音频基线 | ⏳ 代码就绪（soundfile 读取 + 官方划分），需 GPU 节点 | Step 3 |
-| Exp1 反事实文本增广 | ✅ 已实现（toy 跑通，真实数据待跑） | Step 4 |
-| Exp2/3 语音轨（TTS 条件+停顿控制） | ⏳ 接口占位 | 待你确认后填 |
+| 数据预处理 | ✅ ADReSS / NCMMSC / TJU-AD 全跑通（共享盘，无需申请） | Step 2 |
+| Exp0 文本基线 | ✅ ADReSS 0.750/0.880、TJU-AD 0.704；BERT-chinese 探针失效（0.426） | Step 3 |
+| Exp0 音频基线 | ✅ ADReSS both 0.809、TJU-AD temporal 0.620（≈单特征上限） | Step 3 |
+| Exp1 反事实文本增广 | 🔄 中文 + MoCA 分级已实现，正在打样 50/类 | Step 4 |
+| Exp2/3 语音轨（TTS 条件 + 停顿控制） | ⏳ 接口占位 | — |
 
-**建议的复现顺序**：ADReSS 文本轨（已完成）→ 同一划分上复现 SpeechCura / CoSTA 的增广 → 音频轨（GPU 节点）→ 中文 NCMMSC。
+**建议的推进顺序**：Exp1 中文打样（质量过关）→ 倍数扫描出 RER → 复现 CoSTA/Rashidi 增益作对照
+→ TJU-AD 四任务聚合 → 语音轨。
 
 复现中任何一步卡住，把终端输出发我，我按报错定位。

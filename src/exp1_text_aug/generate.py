@@ -1,46 +1,110 @@
-"""反事实文本生成：local(HF) 或 api(OpenAI 兼容)。
+"""反事实文本生成：local(HF) 或 api(OpenAI 兼容)，目标为 MoCA 分级认知状态。
+
+与 2026-11-29 版的关键差别：
+1. 目标不再是"HC/MCI/AD 三选一"，而是 **MoCA 分数**（label 只作为兜底），
+   这样才能在"认知严重度轴"上做梯度控制，而不是跳档。
+2. 三种生成模式：
+   - label_preserved  : 目标状态=原状态（只换表述，扩多样性）
+   - label_switched   : 目标=相反类别（形成反事实最小对立对）
+   - severity_graded  : 目标=原 MoCA − delta（模拟病程进展，梯度对）
+3. 标记预算按 MoCA 分箱从**真实训练集**估（calibrate_budget），逐条写进 prompt
+   并落盘，便于后续 KS 检验与消融。
+4. 说话人属性（age/sex/edu）原样进 prompt，保持"同一个人"。
 
 运行：
     python -m src.exp1_text_aug.generate --dry-run
-    python -m src.exp1_text_aug.generate --config configs/exp1_text_aug.yaml
+    python -m src.exp1_text_aug.generate --dataset tjuad_2_1 --limit-per-target-class 50
 """
 import argparse
-import os
 import json
+import os
+import time
+from collections import Counter
+
 import numpy as np
 
-from ..common.config import load_exp
-from ..common.io import read_jsonl, write_jsonl
-from ..data.dataset import build_splits
-from ..data.markers import marker_budget_prompt
-from .prompts import SYS, build_prompt, parse_response
+from ..common.config import load_exp, load_paths
+from ..common.io import write_jsonl
+from ..common.splits import resolve_official
+from ..data.dataset import build_splits, load_records
+from ..data.markers import calibrate_budget, marker_budget_prompt, detect_lang
+from .prompts import (SYS, build_prompt, build_plain_prompt, parse_response,
+                      describe_speaker, level_from_label, moca_band)
+
+PROMPT_VERSION = "2026-11-30-zh-moca"
 
 
+# ------------------------------------------------------------------ 生成器
 class LocalGenerator:
-    def __init__(self, model_name, max_new_tokens, temperature, top_p):
+    """HF 本地推理。支持 batch，Qwen3.5/3.6 这类 ConditionalGeneration 架构自动识别。"""
+
+    def __init__(self, model_name, max_new_tokens=220, temperature=0.8, top_p=0.95,
+                 batch_size=4, thinking=False, dtype="bfloat16"):
         import torch
-        from transformers import AutoTokenizer, AutoModelForCausalLM
+        from transformers import AutoTokenizer
+        self.torch = torch
         self.tok = AutoTokenizer.from_pretrained(model_name)
-        self.model = AutoModelForCausalLM.from_pretrained(
-            model_name, torch_dtype=torch.float16, device_map="auto")
+        if self.tok.pad_token is None:
+            self.tok.pad_token = self.tok.eos_token
+        self.tok.padding_side = "left"     # 批量生成必须左填充，才能统一切掉 prompt
+        cls = _resolve_model_class(model_name)
+        self.model = cls.from_pretrained(model_name, dtype=dtype, device_map="auto")
+        self.model.eval()
         self.max_new_tokens = max_new_tokens
         self.temperature = temperature
         self.top_p = top_p
+        self.batch_size = max(1, batch_size)
+        self.thinking = thinking
+        self._tmpl_kwargs = None
+
+    def _template(self, msgs):
+        if self._tmpl_kwargs is None:
+            try:
+                self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True,
+                                             enable_thinking=self.thinking)
+                self._tmpl_kwargs = {"enable_thinking": self.thinking}
+            except Exception:
+                self._tmpl_kwargs = {}
+        return self.tok.apply_chat_template(msgs, tokenize=False,
+                                            add_generation_prompt=True, **self._tmpl_kwargs)
+
+    def generate(self, prompts):
+        outs = []
+        for i in range(0, len(prompts), self.batch_size):
+            chunk = prompts[i:i + self.batch_size]
+            texts = [self._template([{"role": "system", "content": SYS["zh"]},
+                                     {"role": "user", "content": p}]) for p in chunk]
+            inp = self.tok(texts, return_tensors="pt", padding=True).to(self.model.device)
+            with self.torch.no_grad():
+                out = self.model.generate(**inp, max_new_tokens=self.max_new_tokens,
+                                          temperature=self.temperature, top_p=self.top_p,
+                                          do_sample=True)
+            gen = out[:, inp["input_ids"].shape[1]:]
+            outs.extend(self.tok.batch_decode(gen, skip_special_tokens=True))
+        return outs
 
     def __call__(self, prompt):
-        import torch
-        msgs = [{"role": "system", "content": SYS}, {"role": "user", "content": prompt}]
-        text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-        inputs = self.tok([text], return_tensors="pt").to(self.model.device)
-        with torch.no_grad():
-            out = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens,
-                                      temperature=self.temperature, top_p=self.top_p,
-                                      do_sample=True)
-        return self.tok.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        return self.generate([prompt])[0]
+
+
+def _resolve_model_class(model_name):
+    """Qwen3.5/3.6 是 ConditionalGeneration（多模态），没有 ForCausalLM。"""
+    from transformers import AutoConfig, AutoModelForCausalLM
+    mt = AutoConfig.from_pretrained(model_name).model_type
+    name = {
+        "qwen3_5": "Qwen3_5ForConditionalGeneration",
+        "qwen3_5_moe": "Qwen3_5MoeForConditionalGeneration",
+        "qwen3_omni_moe": "Qwen3OmniMoeForConditionalGeneration",
+    }.get(mt)
+    if not name:
+        return AutoModelForCausalLM
+    import transformers
+    return getattr(transformers, name, AutoModelForCausalLM)
 
 
 class ApiGenerator:
     """OpenAI 兼容接口；需环境变量 OPENAI_API_KEY / OPENAI_BASE_URL。"""
+
     def __init__(self, model, max_new_tokens, temperature, top_p):
         from openai import OpenAI
         self.client = OpenAI()
@@ -50,84 +114,249 @@ class ApiGenerator:
     def __call__(self, prompt):
         resp = self.client.chat.completions.create(
             model=self.model,
-            messages=[{"role": "system", "content": SYS}, {"role": "user", "content": prompt}],
+            messages=[{"role": "system", "content": SYS["zh"]},
+                      {"role": "user", "content": prompt}],
             **self.kwargs)
         return resp.choices[0].message.content
+
+    def generate(self, prompts):
+        return [self(p) for p in prompts]
 
 
 class ToyGenerator:
     """dry-run：确定性伪改写，验证链路。"""
+
     def __init__(self):
         self.i = 0
 
     def __call__(self, prompt):
         self.i += 1
-        obj = {"atoms": ["boy", "cookie", "jar"],
-               "plan": "add fillers and repetition",
-               "transcript": f"um the the boy uh is taking the cookie, you know, {self.i}"}
-        return json.dumps(obj)
+        obj = {"atoms": ["孩子", "罐子", "凳子"],
+               "plan": "加入填充词与重复",
+               "transcript": f"嗯……这个，这个孩子，就是，呃，站在那个，那个东西上，{self.i}。"}
+        return json.dumps(obj, ensure_ascii=False)
+
+    def generate(self, prompts):
+        return [self(p) for p in prompts]
 
 
-def get_generator(cfg):
+def get_generator(cfg, backend=None, batch_size=4, thinking=False):
     g = cfg["generation"]
-    if g["backend"] == "local":
-        return LocalGenerator(g["local_model"], g["max_new_tokens"],
-                              g["temperature"], g["top_p"])
-    if g["backend"] == "api":
+    backend = backend or g.get("backend", "local")
+    if backend == "local":
+        return LocalGenerator(g["local_model"], g.get("max_new_tokens", 220),
+                              g.get("temperature", 0.8), g.get("top_p", 0.95),
+                              batch_size=batch_size, thinking=thinking)
+    if backend == "api":
         return ApiGenerator(os.getenv("GEN_MODEL", "gpt-4o-mini"),
-                            g["max_new_tokens"], g["temperature"], g["top_p"])
-    raise ValueError(f"未知 backend: {g['backend']}")
+                            g.get("max_new_tokens", 220),
+                            g.get("temperature", 0.8), g.get("top_p", 0.95))
+    raise ValueError(f"未知 backend: {backend}")
 
 
-def target_for(mode, label, severity):
+# ------------------------------------------------------------------ 目标状态
+def _clamp_moca(x):
+    return float(min(30.0, max(5.0, x)))
+
+
+def resolve_target(rec, mode, scheme, delta_moca, label_map):
+    """返回 (target_level, target_moca, target_label)。
+
+    scheme="moca"  用记录里的 MoCA 连续值；
+    scheme="label" 只有标签时退化为分档（ADReSS 只有 MMSE，用 mmse 另算）。
+    """
+    label = int(rec.get("label", 0))
+    moca = rec.get("moca")
+    have_moca = moca is not None and scheme == "moca"
+
     if mode == "label_preserved":
-        return severity[label] if isinstance(label, int) else str(label)
-    # label_switched：换到另一类
-    idx = 0 if label == 1 else 1
-    return severity[idx]
+        lv = moca_band(float(moca))[2] if have_moca else level_from_label(label)
+        return lv, (float(moca) if have_moca else None), label
+
+    if mode == "label_switched":
+        if have_moca:
+            if label == 0:                       # 正常 -> 受损（压到重度档）
+                tgt = _clamp_moca(float(moca) - 14)
+            else:                                 # 受损 -> 正常（抬到正常档）
+                tgt = _clamp_moca(float(moca) + 12)
+            lv = moca_band(tgt)[2]
+            return lv, tgt, _label_from_moca(tgt, label_map)
+        lv = 3 if label == 0 else 0
+        return lv, None, (1 - label if label in (0, 1) else 0)
+
+    if mode == "severity_graded":
+        if have_moca:
+            tgt = _clamp_moca(float(moca) - delta_moca)
+            return moca_band(tgt)[2], tgt, _label_from_moca(tgt, label_map)
+        lv = min(3, level_from_label(label) + 1)
+        return lv, None, label
+
+    raise ValueError(f"未知 mode: {mode}")
 
 
+def _label_from_moca(moca, label_map):
+    """MoCA -> 三分类标签。阈值取 label_map（默认 26/18，与 TJU-AD 单调对应）。"""
+    normal, mci = label_map.get("normal", 26), label_map.get("mci", 18)
+    if moca >= normal:
+        return 0
+    if moca >= mci:
+        return 1
+    return 2
+
+
+# ------------------------------------------------------------------ 主流程
 def main(args):
     cfg = load_exp("exp1_text_aug")
-    parts = build_splits({"dataset": cfg["dataset"],
-                          "split": {"seed": cfg["seed"], "val_frac": 0.2, "official_split": None},
-                          "speaker_col": "speaker"}, dry_run=args.dry_run)
-    train = parts["train"]
-    gen = ToyGenerator() if args.dry_run else get_generator(cfg)
-    budget_str = marker_budget_prompt(cfg["prompt"]["marker_budget_per_100w"], lang="en")
-    severity = cfg["generation"]["severity_buckets"]
-    factor = cfg["generation"]["aug_factor"]
-    n_per = max(1, int(round(factor - 1)))
-
-    out = []
-    for r in train:
-        out.append(r)  # 保留原样本
-        for mode in cfg["generation"]["modes"]:
-            for _ in range(n_per):
-                target = target_for(mode, r["label"], severity)
-                prompt = build_prompt(r["transcript"], target, budget_str,
-                                      cfg["prompt"]["use_cotam"])
-                text, meta = parse_response(gen(prompt))
-                out.append({
-                    "sample_id": r["sample_id"] + f"_aug_{mode}_{_}",
-                    "speaker": r["speaker"],
-                    "label": r["label"] if mode == "label_preserved" else (1 - r["label"]),
-                    "transcript": text,
-                    "audio_path": None,
-                    "source_id": r["sample_id"],
-                    "mode": mode,
-                    "target_style": target,
-                    "meta": meta,
-                })
-    from ..common.config import load_paths
     paths = load_paths("local" if args.dry_run else None)
-    out_path = paths["out_root"] / "exp1" / f"generated_{'toy' if args.dry_run else 'real'}.jsonl"
+    gen_cfg = cfg["generation"]
+    ds = args.dataset or cfg["dataset"]
+    scheme = args.target_scheme or gen_cfg.get("target_scheme", "moca")
+    modes = args.modes or gen_cfg["modes"]
+    delta = args.delta_moca if args.delta_moca is not None else gen_cfg.get("delta_moca", 4)
+    label_map = gen_cfg.get("label_from_moca", {"normal": 26, "mci": 18})
+    lang = args.lang or gen_cfg.get("language", "auto")
+
+    # ---- 取数（只用 train，测试集绝不能被生成污染）
+    if args.dry_run:
+        from ..common.io import make_toy_records
+        train = make_toy_records(n=30, seed=42)
+        val = []
+    else:
+        split_cfg = {"dataset": ds,
+                     "split": {"seed": cfg["seed"], "val_frac": 0.2,
+                               "official_split": gen_cfg.get("official_split")},
+                     "speaker_col": "speaker"}
+        recs = load_records(ds)
+        off = resolve_official({"split": {}}, gen_cfg.get("official_split"), recs,
+                              dataset=ds, data_root=paths["data_root"])
+        if off:
+            tr_idx, ev_idx, ev_name = off
+            train = [recs[i] for i in tr_idx]
+            val = [recs[i] for i in ev_idx]
+            print(f"[split] 官方划分：train={len(train)} {ev_name}={len(val)}")
+        else:
+            parts = build_splits(split_cfg, dry_run=False)
+            train, val = parts["train"], parts.get("val", [])
+
+    train = [r for r in train if (r.get("transcript") or "").strip()]
+    print(f"[data] dataset={ds} train={len(train)} val={len(val)} scheme={scheme}")
+
+    # ---- 标记预算（真实语料分箱锚定）
+    budgets = gen_cfg.get("budget_by_level")
+    budget_stats = {}
+    if not budgets or args.recalibrate_budget:
+        budgets, budget_stats = calibrate_budget(train, lang=(None if lang == "auto" else lang))
+        print(f"[budget] 由训练集估计：{ {k: v for k, v in budgets.items()} } stats={budget_stats}")
+
+    # ---- 采样：按目标类别均衡，限制每类条数
+    rng = np.random.default_rng(cfg["seed"])
+    order = rng.permutation(len(train))
+    per_class_cap = args.limit_per_target_class or 10 ** 9
+    counts = Counter()
+
+    gen = ToyGenerator() if args.dry_run else get_generator(
+        cfg, backend=args.backend, batch_size=args.batch_size, thinking=args.thinking)
+
+    pending = []   # (record, mode, target)
+    for i in order:
+        if all(counts[c] >= per_class_cap for c in (0, 1, 2)):
+            break
+        r = train[i]
+        for mode in modes:
+            lv, tmoca, tlabel = resolve_target(r, mode, scheme, delta, label_map)
+            if counts[tlabel] >= per_class_cap:
+                continue
+            counts[tlabel] += 1
+            pending.append((r, mode, lv, tmoca, tlabel))
+
+    print(f"[plan] 待生成 {len(pending)} 条，目标类别分布 {dict(counts)}")
+
+    # ---- 批量生成
+    prompts, meta = [], []
+    for r, mode, lv, tmoca, tlabel in pending:
+        txt = r["transcript"]
+        lg = detect_lang(txt) if lang == "auto" else lang
+        budget_str = marker_budget_prompt(budgets[lv], lang=lg)
+        spk = describe_speaker(r, lang=lg)
+        p = build_prompt(txt, {"moca": tmoca, "level": lv} if scheme == "moca" else {"level": lv},
+                         budget_str, use_cotam=gen_cfg.get("use_cotam", True),
+                         lang=lg, speaker=spk, moca=tmoca)
+        prompts.append(p)
+        meta.append((r, mode, lv, tmoca, tlabel, lg, budget_str))
+
+    t0 = time.time()
+    raw = gen.generate(prompts) if hasattr(gen, "generate") else [gen(p) for p in prompts]
+    dt = time.time() - t0
+    print(f"[gen] {len(raw)} 条，用时 {dt/60:.1f} min（{dt/max(len(raw),1):.1f}s/条）")
+
+    # ---- 组装 + 记录溯源字段
+    out = []
+    stats = Counter()
+    for (r, mode, lv, tmoca, tlabel, lg, budget_str), resp in zip(meta, raw):
+        text, obj = parse_response(resp)
+        src_len = len(r["transcript"]) if lg == "zh" else len(r["transcript"].split())
+        new_len = len(text) if lg == "zh" else len(text.split())
+        ratio = new_len / max(src_len, 1)
+        rec = {
+            "sample_id": f'{r["sample_id"]}#{mode}#{len(out):04d}',
+            "speaker": r.get("speaker", r["sample_id"]),
+            "label": tlabel,
+            "transcript": text,
+            "audio_path": None,
+            "source_id": r["sample_id"],
+            "mode": mode,
+            "target_level": lv,
+            "target_moca": tmoca,
+            "source_moca": r.get("moca"),
+            "lang": lg,
+            "len_ratio": round(ratio, 3),
+            "budget": budgets[lv],
+            "atoms": obj.get("atoms"),
+            "plan": obj.get("plan"),
+            "gen_model": (gen_cfg["local_model"] if args.backend in (None, "local") else os.getenv("GEN_MODEL")),
+            "prompt_version": PROMPT_VERSION,
+        }
+        out.append(rec)
+        stats["empty" if not text.strip() else "ok"] += 1
+        if not obj:
+            stats["unparsed_json"] += 1
+        if ratio < 0.4 or ratio > 2.5:
+            stats["len_outlier"] += 1
+
+    suffix = "toy" if args.dry_run else ds
+    out_path = paths["out_root"] / "exp1" / f"generated_{suffix}_{scheme}.jsonl"
     write_jsonl(out, out_path)
-    print(f"生成 {len(out)} 条（原 {len(train)} + 增广 {len(out)-len(train)}）-> {out_path}")
+    meta_path = out_path.with_suffix(".meta.json")
+    meta_path.write_text(json.dumps({
+        "dataset": ds, "scheme": scheme, "modes": modes, "delta_moca": delta,
+        "prompt_version": PROMPT_VERSION, "n_generated": len(out),
+        "target_class_counts": dict(counts), "quality": dict(stats),
+        "budgets": {str(k): v for k, v in budgets.items()},
+        "budget_source": "calibrated" if budget_stats else "config",
+        "gen_model": gen_cfg.get("local_model"), "seconds": round(dt, 1),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"[out] {len(out)} 条 -> {out_path}")
+    print(f"[quality] {dict(stats)}")
+    lens = [o["len_ratio"] for o in out if o["len_ratio"] > 0]
+    if lens:
+        print(f"[len_ratio] mean={np.mean(lens):.2f} p10={np.percentile(lens,10):.2f} "
+              f"p90={np.percentile(lens,90):.2f}")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/exp1_text_aug.yaml")
+    ap.add_argument("--dataset", default=None)
+    ap.add_argument("--target-scheme", choices=["moca", "label"], default=None)
+    ap.add_argument("--modes", nargs="+", default=None,
+                    help="label_preserved / label_switched / severity_graded")
+    ap.add_argument("--delta-moca", type=float, default=None)
+    ap.add_argument("--limit-per-target-class", type=int, default=None)
+    ap.add_argument("--lang", choices=["auto", "zh", "en"], default=None)
+    ap.add_argument("--backend", choices=["local", "api"], default=None)
+    ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--thinking", action="store_true", help="允许模型输出思维链（默认关闭）")
+    ap.add_argument("--recalibrate-budget", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())

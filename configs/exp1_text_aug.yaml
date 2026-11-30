@@ -1,30 +1,37 @@
-# Exp1：CoTAM/LSLP 反事实文本增广
-dataset: adresso
+# Exp1：反事实文本增广（2026-11-30 版：中文主线 + MoCA 分级目标）
+dataset: tjuad_2_1
 seed: 42
 
 generation:
   # local: 集群本地 HF 推理；api: OpenAI 兼容接口
   backend: "local"
-  local_model: "Qwen/Qwen2.5-7B-Instruct"
-  max_new_tokens: 220
+  # Qwen3.6（27B，多模态 ConditionalGeneration，bf16 约占 54G，需 4 张 4090D）
+  # 注意：/work/shared/plms/Qwen2.5-7B 只有 tokenizer_config.json，是空壳，不能用
+  local_model: "/work/shared/plms/Qwen3.6"
+  max_new_tokens: 512          # 中文原话常 300+ 字，改写需要足够输出空间
   temperature: 0.8
   top_p: 0.95
-  # label_preserved : 同标签换表述（扩多样性）
-  # label_switched  : 同一组 atom，HC<->AD 风格互换（形成反事实最小对立对）
+  # 目标状态方案：moca（连续，推荐）/ label（只有标签时的退路）
+  target_scheme: "moca"
+  # label_preserved : 同状态换表述（扩多样性）
+  # label_switched  : 同一组事实原子，正常<->受损风格互换（反事实最小对立对）
+  # severity_graded : MoCA 降 delta 分（模拟病程进展的梯度对）
   modes: ["label_preserved", "label_switched"]
-  severity_buckets: ["HC", "MCI", "AD"]   # 或用 MoCA/MMSE 分箱
-  aug_factor: 2.0                          # 1x/1.5x/2x/3x 扫描，验证集上选
+  delta_moca: 4
+  language: "auto"             # auto: 逐条按汉字占比判断中英
+  official_split: "auto"       # 有官方划分就用；测试集绝不参与生成
+  use_cotam: true
+  # MoCA -> 三分类阈值（TJU-AD 三类与 MoCA 严格单调，这里是区间近似）
+  label_from_moca:
+    normal: 26
+    mci: 18
 
-prompt:
-  use_cotam: true           # 属性分解->翻转计划->句子重建
-  marker_budget_per_100w:   # 每 100 词的标记预算（防止卡通化）
-    repetition: 2
-    fillers: 3
-    self_repair_fail: 1
-  forbid_stereotype: true
+# 标记预算：留空则由训练集按 MoCA 分箱实时估计（推荐）。
+# 想固定预算做消融时，把 generate.py 落盘的 meta.json 里 budgets 粘到这里。
+budget_by_level: null
 
 filter:
-  embed_model: "sentence-transformers/all-MiniLM-L6-v2"   # 中文换 BAAI/bge-small-zh
+  embed_model: "BAAI/bge-small-zh-v1.5"   # 中文；英文换 sentence-transformers/all-MiniLM-L6-v2
   min_similarity: 0.55     # 与真实转录的嵌入相似度下限
   max_similarity: 0.98     # 过高=抄原文
   marker_ks_p: 0.05        # marker 分布 KS 检验 p 值下限
