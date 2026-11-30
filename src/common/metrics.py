@@ -54,18 +54,28 @@ def rer(baseline, augmented):
     return (err_b - err_a) / err_b * 100.0
 
 
-def bootstrap_ci(y_true, y_pred, metric="accuracy", n_boot=2000, ci=0.95, seed=42):
-    """对测试集有放回重采样，返回 (point, lo, hi)。"""
+def bootstrap_ci(y_true, y_pred, metric="accuracy", n_boot=2000, ci=0.95, seed=42,
+                 y_prob=None):
+    """对测试集有放回重采样，返回 (point, lo, hi)。
+
+    y_prob 要一起传：否则 auc 这类需要打分的指标拿不到，bootstrap 会 KeyError。
+    """
     rng = np.random.default_rng(seed)
     y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
     n = len(y_true)
-    point = bin_metrics(y_true, y_pred)[metric]
+    point = bin_metrics(y_true, y_pred, y_prob)[metric]
     vals = []
     for _ in range(n_boot):
         idx = rng.integers(0, n, n)
         if len(np.unique(y_true[idx])) < 2 and metric == "auc":
             continue
-        vals.append(bin_metrics(y_true[idx], y_pred[idx])[metric])
+        pb = None if y_prob is None else np.asarray(y_prob)[idx]
+        try:
+            vals.append(bin_metrics(y_true[idx], y_pred[idx], pb)[metric])
+        except (KeyError, ValueError):
+            continue
+    if not vals:
+        return float(point), float("nan"), float("nan")
     lo, hi = np.quantile(vals, [(1 - ci) / 2, (1 + ci) / 2])
     return float(point), float(lo), float(hi)
 
@@ -92,7 +102,7 @@ def report_table(y_true, pred_base, pred_aug, n_boot=2000, ci=0.95, seed=42,
     aug = bin_metrics(y_true, pred_aug, prob_aug)
     row = {"base": base, "aug": aug}
     for m in base:
-        _, lo, hi = bootstrap_ci(y_true, pred_aug, m, n_boot, ci, seed)
+        _, lo, hi = bootstrap_ci(y_true, pred_aug, m, n_boot, ci, seed, prob_aug)
         row[f"aug_{m}_ci"] = [lo, hi]
         row[f"rer_{m}"] = rer(base[m], aug[m])
     b, c, p = mcnemar(y_true, pred_base, pred_aug)
