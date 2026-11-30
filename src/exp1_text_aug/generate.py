@@ -27,11 +27,11 @@ from ..common.config import load_exp, load_paths
 from ..common.io import write_jsonl
 from ..common.splits import resolve_official
 from ..data.dataset import build_splits, load_records
-from ..data.markers import calibrate_budget, marker_budget_prompt, detect_lang
+from ..data.markers import calibrate_budget, marker_budget_prompt, scale_budget, detect_lang
 from .prompts import (SYS, build_prompt, build_plain_prompt, parse_response,
                       describe_speaker, level_from_label, moca_band)
 
-PROMPT_VERSION = "2026-11-30-zh-moca"
+PROMPT_VERSION = "2026-11-30-zh-moca-v2"
 
 
 # ------------------------------------------------------------------ 生成器
@@ -276,13 +276,16 @@ def main(args):
     for r, mode, lv, tmoca, tlabel in pending:
         txt = r["transcript"]
         lg = detect_lang(txt) if lang == "auto" else lang
-        budget_str = marker_budget_prompt(budgets[lv], lang=lg)
+        n_chars = len(txt) if lg == "zh" else len(txt.split())
+        # 给模型的是"整段总次数"（由每百字速率换算），不是速率本身
+        abs_budget = scale_budget(budgets[lv], n_chars)
+        budget_str = marker_budget_prompt(abs_budget, lang=lg)
         spk = describe_speaker(r, lang=lg)
         p = build_prompt(txt, {"moca": tmoca, "level": lv} if scheme == "moca" else {"level": lv},
                          budget_str, use_cotam=gen_cfg.get("use_cotam", True),
                          lang=lg, speaker=spk, moca=tmoca)
         prompts.append(p)
-        meta.append((r, mode, lv, tmoca, tlabel, lg, budget_str))
+        meta.append((r, mode, lv, tmoca, tlabel, lg, abs_budget))
 
     t0 = time.time()
     out, stats = [], Counter()
@@ -294,7 +297,7 @@ def main(args):
     for start in range(0, len(prompts), chunk):
         part = prompts[start:start + chunk]
         raw = gen.generate(part) if hasattr(gen, "generate") else [gen(p) for p in part]
-        for (r, mode, lv, tmoca, tlabel, lg, budget_str), resp in zip(
+        for (r, mode, lv, tmoca, tlabel, lg, abs_budget), resp in zip(
                 meta[start:start + chunk], raw):
             text, obj = parse_response(resp)
             src_len = len(r["transcript"]) if lg == "zh" else len(r["transcript"].split())
@@ -313,7 +316,8 @@ def main(args):
                 "source_moca": r.get("moca"),
                 "lang": lg,
                 "len_ratio": round(ratio, 3),
-                "budget": budgets[lv],
+                "budget_rate": budgets[lv],
+                "budget_total": abs_budget,
                 "atoms": obj.get("atoms"),
                 "plan": obj.get("plan"),
                 "gen_model": (gen_cfg["local_model"] if args.backend in (None, "local")

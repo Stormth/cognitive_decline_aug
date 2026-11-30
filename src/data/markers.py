@@ -189,22 +189,34 @@ def calibrate_budget(records, lang=None, keys=None, round_to=0.5, moca_col="moca
     return out, stats
 
 
+NAME_ZH = {"filler": "填充词(嗯/就是/这个)", "repetition": "重复(同一短语/字连说)",
+           "vague_reference": "模糊指称(那个东西)", "word_finding_fail": "找词失败(想不起来/叫什么来着)",
+           "self_repair_fail": "未完成的自我修正(不对/说错了)", "short_sentence": "短句/半截句",
+           "pause_mark": "停顿标记(……)"}
+
+
+def scale_budget(budget, n_chars, unit=100.0):
+    """把"每 100 字速率"换算成"整段总次数"。
+
+    给模型一个绝对次数比给速率更好执行：速率要被模型自己做乘除，
+    实测它会当成"额外再加"，结果填充词超真实分布 1.6–2.2 倍。
+    """
+    k = max(n_chars, 1) / unit
+    return {m: int(round(v * k)) for m, v in budget.items() if v and v > 0}
+
+
 def marker_budget_prompt(budget, lang="en"):
-    """把标记预算转成 prompt 片段（中文按"每 100 字"，英文按"每 100 词"）。"""
+    """把标记预算（绝对次数）转成 prompt 片段。"""
     items = [(k, v) for k, v in budget.items() if v and v > 0]
     if not items:
         return ""
     if lang == "en":
-        return ("Include approximately the following discourse markers per 100 words: "
-                + ", ".join(f"{v:g}x {k.replace('_', ' ')}" for k, v in items)
-                + ". Do not exaggerate or caricature.")
-    NAME_ZH = {"filler": "填充词(嗯/就是/这个)", "repetition": "重复(同一短语/字连说)",
-               "vague_reference": "模糊指称(那个东西)", "word_finding_fail": "找词失败(想不起来/叫什么来着)",
-               "self_repair_fail": "未完成的自我修正(不对/说错了)", "short_sentence": "短句/半截句",
-               "pause_mark": "停顿标记(……)"}
-    return ("每 100 字大约出现：" +
-            "；".join(f"{NAME_ZH.get(k, k)} {v:g} 次" for k, v in items) +
-            "。不要为凑数量堆砌标记。")
+        return ("Include approximately the following amounts of discourse markers in the whole "
+                "transcript: " + ", ".join(f"{v}x {k.replace('_', ' ')}" for k, v in items)
+                + ". Count them as totals, not extra on top of the original.")
+    return ("整段文本的标记总量约为：" +
+            "；".join(f"{NAME_ZH.get(k, k)} {v} 次" for k, v in items) +
+            "。这是总量，不要在此基础上再加。")
 
 
 def ks_stat(rates_a, rates_b):
