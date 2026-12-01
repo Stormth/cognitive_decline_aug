@@ -108,12 +108,29 @@ def main(args):
             cells.append(f"{s:4.1f}/{rr:4.1f}")
         print(f"  {lv}   {len(by_lv[lv]):4d}  " + "  ".join(f"{c:>12}" for c in cells))
 
-    # 4) 多样性
+    # 4) 原子覆盖（决策 8 的主控制轴）：合成 vs 真实同档
+    print("\n[原子覆盖]  合成 vs 真实（同 MoCA 档，11 个图内要素的命中数）")
+    from src.data.atoms import atom_hits
+    syn_atoms = [len(atom_hits(r["transcript"])) for r in rows]
+    print("  lv  n_syn   syn   real")
+    for lv in sorted(by_lv):
+        real_lv = real_by_lv.get(lv, [])
+        s = np.mean([len(atom_hits(r["transcript"])) for r in by_lv[lv]])
+        rr = np.mean([len(atom_hits(r["transcript"])) for r in real_lv]) if real_lv else float("nan")
+        print(f"  {lv}   {len(by_lv[lv]):4d}  {s:5.2f}  {rr:5.2f}")
+    # 单条级偏差：目标 K 与实际命中数之差（只有指定了 --atom-keep 的样本才有）
+    have_k = [r for r in rows if r.get("atom_keep")]
+    if have_k:
+        dev = [abs(len(atom_hits(r["transcript"])) - r["atom_keep"]) for r in have_k]
+        print(f"  |实际-目标K| mean={np.mean(dev):.2f}  "
+              f"落在 ±1 内 {sum(1 for x in dev if x <= 1)}/{len(dev)}")
+
+    # 5) 多样性
     texts = [r["transcript"] for r in rows]
     uniq = len(set(texts))
     print(f"\n[多样性] self-BLEU={self_bleu(texts):.3f}  完全重复={len(texts)-uniq}/{len(texts)}")
 
-    # 5) 模式/类别分布
+    # 6) 模式/类别分布
     print(f"[分布] mode={dict(Counter(r['mode'] for r in rows))} "
           f"label={dict(Counter(r['label'] for r in rows))}")
     plan_missing = sum(1 for r in rows if not r.get("atoms"))
@@ -121,7 +138,10 @@ def main(args):
 
     out = {"n": len(rows), "char_overlap_mean": float(np.mean(overlaps)),
            "ratio_mean": float(np.mean(ratios)), "leak": len(leak),
-           "self_bleu": self_bleu(texts), "unique": uniq}
+           "self_bleu": self_bleu(texts), "unique": uniq,
+           "atoms_mean": float(np.mean(syn_atoms)) if syn_atoms else None,
+           "atoms_real_mean": float(np.mean([len(atom_hits(r["transcript"]))
+                                             for r in real.values()]))}
     if args.json:
         Path(args.json).write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"\n写入 {args.json}")
