@@ -177,19 +177,21 @@ def main(args):
             vals = "  ".join(f"{cell[c][0]:.3f}±{cell[c][1]:.3f}".rjust(16) for c in cols)
             print(f"{name:10} {f:7.2f} {vals}")
 
-    # ---- 逐折配对检验（vs none，同倍数）
-    print(f"\n=== 配对差（vs none，同倍数，逐折 Wilcoxon）===")
+    # ---- 逐折配对检验（vs none@1.0；none 没有倍数维度，所有臂都对齐同一物理基线）
+    print(f"\n=== 配对差（vs none@1.0，逐折 Wilcoxon）===")
     print(f"{'arm':10} {'factor':>7} " + "  ".join(f"{'Δ'+c:>20}" for c in cols))
     sig = {}
+    base_folds = folds_of["none"].get(1.0, [])
     for name, _, _ in arms:
         if name == "none":
             continue
         for f in args.factors:
-            base = folds_of["none"].get(f, [])
+            if f == 1.0 and name != "dup":
+                continue          # 1.0× 就是基线本身
             armf = folds_of[name].get(f, [])
-            if not base or not armf:
+            if not base_folds or not armf:
                 continue
-            st = paired_vs(base, armf, [c for c in cols if c in base[0]])
+            st = paired_vs(base_folds, armf, [c for c in cols if c in base_folds[0]])
             cells = []
             for c in cols:
                 if c not in st:
