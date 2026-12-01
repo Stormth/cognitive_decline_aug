@@ -10,13 +10,15 @@ prompt 给预算 + 闭环重写都推不动 repetition（v3 只到目标的 46%�
 所以注入只能改变分布、不能提供信息。用它来判定
 "分布对齐本身是否带来增益"——对齐了还没增益，就说明增益不来自标记。
 
-注入原语（只做可测量、可核对的两类）：
-- repetition：把两字实词的首字重复一次（"凳子"→"凳凳子"），等同于 ASR 逐字转写里的卡顿；
+注入原语（只做可测量、可核对的三类，**双向**对齐）：
+- repetition 补：把两字实词的首字重复一次（"凳子"→"凳凳子"），等同于 ASR 逐字转写里的卡顿；
   只数单字连说，因为真实语料里这一类才随严重度上升（1.19→1.65/100 字），
   而"这个这个"那类属于有声停顿，已计入 filler。
-- filler：在分句边界插入"嗯/呃"，避开已有填充词的位置。
+- filler 补/删：在分句边界插入"嗯/呃"，或在超发时删掉纯拖延音。
+- 短句合并：把相邻的两个短分句用"，"连起来。实测生成模型会靠"切碎句子"伪装受损
+  （L2 合成 4.94/100 字 vs 真实 1.13，4.4 倍），这是新的伪影，只能靠合并抵消。
 
-约束：只在差额上补，不超额；确定性（按 sample_id 播种）；已达标样本原样返回。
+约束：只在差额上动，不超额；确定性（按 sample_id 播种）；已达标样本原样返回。
 
 运行：
     python -m src.exp1_text_aug.inject --dataset tjuad_2_1 \
@@ -94,31 +96,91 @@ def _filler_positions(text):
     return out
 
 
-def inject_one(text, target, lang="zh", seed=0):
-    """按 target={"filler":n,"repetition":m} 补足差额，返回 (新文本, 注入记录)。"""
+def _remove_filler(text, k, seed=0):
+    """删掉 k 个纯拖延音（嗯/呃/啊 及其紧跟的逗号），从后往前删。"""
+    pat = re.compile(r"(?:^|(?<=[，。！？；,.!?;\n]))(嗯+|呃+|啊+)[，,]?")
+    hits = list(pat.finditer(text))
+    if not hits:
+        return text, 0
+    # 均匀取，避免全删开头
+    step = max(1, len(hits) // max(k, 1))
+    chosen = hits[::step][:k]
+    removed = 0
+    for m in sorted(chosen, key=lambda x: x.start(), reverse=True):
+        text = text[:m.start()] + text[m.end():]
+        removed += 1
+    return text, removed
+
+
+def _merge_short(text, target, tol=0.5):
+    """把相邻的两个短句用"，"连起来，直到短句数降到 target 附近。
+
+    只在"两句都短（<10 字）"时合并，避免把正常长句也吞掉。
+    这是对"模型靠切碎句子伪装受损"的抵消（实测 L2 合成 4.94 vs 真实 1.13 /100 字）。
+    """
+    merged = 0
+    for _ in range(200):
+        cur = extract_markers(text, "zh").get("short_sentence", 0)
+        if cur <= target * (1 + tol):
+            break
+        # 一次合并至少让短句数掉 1：如果掉完会低于下界，就停手，避免从超发变成欠发
+        if cur - 1 < max(1, target * (1 - tol)):
+            break
+        sents = re.split(r"(?<=[。！？])", text)
+        sents = [s for s in sents if s]
+        done = False
+        for i in range(len(sents) - 1):
+            a = sents[i].rstrip("。！？")
+            b = sents[i + 1].rstrip("。！？")
+            if len(a) < 10 and len(b) < 10:
+                sents[i:i + 2] = [a + "，" + b + "。"]
+                text = "".join(sents)
+                merged += 1
+                done = True
+                break
+        if not done:
+            break
+    return text, merged
+
+
+def inject_one(text, target, lang="zh", seed=0, tol=0.5):
+    """把 text 的 marker 分布对准 target（双向：补不足、削超发）。
+
+    target: {"filler": n, "repetition": m, "short_sentence": j}（整段绝对次数）。
+    返回 (新文本, 操作记录)。
+    """
     if lang != "zh" or not text.strip():
         return text, {}
-    cur = extract_markers(text, "zh")
-    need_rep = max(0, int(target.get("repetition", 0)) - int(cur.get("repetition", 0)))
-    need_fil = max(0, int(target.get("filler", 0)) - int(cur.get("filler", 0)))
     log = Counter()
     out = text
 
-    # ---- repetition：从后往前插，避免位置偏移
+    # ---- 1) filler 超发：先删（删完位置更干净，再谈补）
+    tgt_fil = int(target.get("filler", 0))
+    cur_fil = int(extract_markers(out, "zh").get("filler", 0))
+    if tgt_fil and cur_fil > tgt_fil * (1 + tol):
+        out, n = _remove_filler(out, cur_fil - tgt_fil, seed)
+        log["filler_removed"] += n
+
+    # ---- 2) repetition 不足：从后往前插，避免位置偏移
+    tgt_rep = int(target.get("repetition", 0))
+    cur_rep = int(extract_markers(out, "zh").get("repetition", 0))
+    need_rep = max(0, tgt_rep - cur_rep)
     if need_rep:
         preferred, fallback = _content_positions(out)
         pos = preferred + fallback
         if pos:
             k = min(need_rep, len(pos))
-            # 均匀取样，避免全挤在开头
             step = max(1, len(pos) // k)
             chosen = pos[::step][:k]
             for p in sorted(chosen, reverse=True):
                 ch = out[p]
                 out = out[:p] + ch + out[p:]
-                log["repetition"] += 1
+                log["repetition_added"] += 1
 
-    # ---- filler：在分句起点插入"嗯，"/"呃，"
+    # ---- 3) filler 不足：在分句起点插入
+    tgt_fil = int(target.get("filler", 0))
+    cur_fil = int(extract_markers(out, "zh").get("filler", 0))
+    need_fil = max(0, tgt_fil - cur_fil)
     if need_fil:
         pos = _filler_positions(out)
         if pos:
@@ -128,7 +190,13 @@ def inject_one(text, target, lang="zh", seed=0):
             for j, p in enumerate(sorted(chosen, reverse=True)):
                 w = FILLER_WORDS[(seed + j) % len(FILLER_WORDS)]
                 out = out[:p] + w + "，" + out[p:]
-                log["filler"] += 1
+                log["filler_added"] += 1
+
+    # ---- 4) 短句超发：合并（最后做，避免影响上面的位置索引）
+    tgt_ss = int(target.get("short_sentence", 0))
+    if tgt_ss:
+        out, n = _merge_short(out, tgt_ss, tol)
+        log["short_merged"] += n
 
     return out, dict(log)
 
@@ -159,10 +227,10 @@ def main(args):
             lv = moca_band(float(tm))[2] if tm is not None else 1
         rate = real_rate.get(lv, real_rate[sorted(real_rate)[0]])
         n = len(r["transcript"])
-        target = {k: round(rate[k] * n / 100 * args.scale)
-                  for k in ("filler", "repetition")}
+        target = {k: round(rate.get(k, 0.0) * n / 100 * args.scale)
+                  for k in ("filler", "repetition", "short_sentence")}
         new, log = inject_one(r["transcript"], target, lang="zh",
-                              seed=_rng_for(r["sample_id"]))
+                              seed=_rng_for(r["sample_id"]), tol=args.tol)
         tot.update(log)
         out.append({**r, "transcript": new, "injected": log, "target_abs": target,
                     "len_ratio": round(len(new) / max(n, 1), 3)})
@@ -173,10 +241,11 @@ def main(args):
     after = marker_rates(out, lang="zh")
     print(f"[out] {len(out)} 条 -> {args.out}")
     print("[rate/100字] 合成前 vs 合成后")
-    for k in ("filler", "repetition"):
-        tgt = sum(real_rate[lv][k] for lv in real_rate) / max(len(real_rate), 1)
-        print(f"  {k:11} {before[k]:.2f} -> {after[k]:.2f}   （真实均值 {tgt:.2f}）")
-    print(f"[injected] {dict(tot)}")
+    for k in ("filler", "repetition", "short_sentence"):
+        tgt = sum(real_rate[lv].get(k, 0.0) for lv in real_rate) / max(len(real_rate), 1)
+        print(f"  {k:15} {before.get(k, 0):.2f} -> {after.get(k, 0):.2f}"
+              f"   （真实各档均值 {tgt:.2f}）")
+    print(f"[ops] {dict(tot)}")
 
 
 if __name__ == "__main__":
@@ -185,4 +254,5 @@ if __name__ == "__main__":
     ap.add_argument("--gen", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--scale", type=float, default=1.0, help="注入目标缩放（1.0=完全对齐真实）")
+    ap.add_argument("--tol", type=float, default=0.5, help="允许的相对偏差（0.5=±50% 内不动）")
     main(ap.parse_args())
