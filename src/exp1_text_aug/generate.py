@@ -266,11 +266,12 @@ def _assemble(texts, meta, budgets, gen_cfg, args, stats):
             "source_moca": r.get("moca"),
             "lang": lg,
             "len_ratio": round(ratio, 3),
-            "budget_rate": budgets[lv],
+            "budget_rate": {} if getattr(args, "no_budget", False) else budgets[lv],
             "budget_total": abs_budget,
             "markers": {k: int(m.get(k, 0)) for k in ("filler", "repetition", "short_sentence")},
             "gen_model": (gen_cfg["local_model"] if args.backend in (None, "local")
                           else os.getenv("GEN_MODEL")),
+            "arm": "no_budget" if getattr(args, "no_budget", False) else "prompt_budget",
             "prompt_version": PROMPT_VERSION,
         })
         stats["ok"] += 1
@@ -353,7 +354,7 @@ def main(args):
         lg = detect_lang(txt) if lang == "auto" else lang
         n_chars = len(txt) if lg == "zh" else len(txt.split())
         # 给模型的是"整段总次数"（由每百字速率换算），不是速率本身
-        abs_budget = scale_budget(budgets[lv], n_chars)
+        abs_budget = {} if args.no_budget else scale_budget(budgets[lv], n_chars)
         budget_str = marker_budget_prompt(abs_budget, lang=lg)
         spk = describe_speaker(r, lang=lg)
         p = build_prompt(txt, {"moca": tmoca, "level": lv} if scheme == "moca" else {"level": lv},
@@ -454,6 +455,8 @@ if __name__ == "__main__":
     ap.add_argument("--tag", default="", help="输出文件名后缀，用于 A/B 并存（如 v2）")
     ap.add_argument("--marker-retry", type=int, default=1, help="闭环重写轮数（0=关闭）")
     ap.add_argument("--marker-tol", type=float, default=0.5, help="标记数允许的相对偏差")
+    ap.add_argument("--no-budget", action="store_true",
+                    help="不给标记预算（消融对照臂：纯改写、不做 marker 控制）")
     ap.add_argument("--thinking", action="store_true", help="允许模型输出思维链（默认关闭）")
     ap.add_argument("--recalibrate-budget", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
