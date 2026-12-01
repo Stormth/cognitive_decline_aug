@@ -27,6 +27,7 @@ from ..common.config import load_exp, load_paths
 from ..common.io import write_jsonl
 from ..common.splits import resolve_official
 from ..data.dataset import build_splits, load_records
+from ..data.atoms import atom_hits, atom_prompt
 from ..data.markers import calibrate_budget, marker_budget_prompt, scale_budget, detect_lang
 from .prompts import (SYS, build_prompt, build_plain_prompt, parse_response,
                       describe_speaker, level_from_label, moca_band)
@@ -267,6 +268,8 @@ def _assemble(texts, meta, budgets, gen_cfg, args, stats):
             "lang": lg,
             "len_ratio": round(ratio, 3),
             "budget_rate": {} if getattr(args, "no_budget", False) else budgets[lv],
+            "atom_keep": (getattr(args, "atom_keep_map", None) or {}).get(lv),
+            "atoms_gen": atom_hits(text),
             "budget_total": abs_budget,
             "markers": {k: int(m.get(k, 0)) for k in ("filler", "repetition", "short_sentence")},
             "gen_model": (gen_cfg["local_model"] if args.backend in (None, "local")
@@ -324,6 +327,30 @@ def main(args):
         budgets, budget_stats = calibrate_budget(train, lang=(None if lang == "auto" else lang))
         print(f"[budget] 由训练集估计：{ {k: v for k, v in budgets.items()} } stats={budget_stats}")
 
+    # ---- 原子覆盖目标（决策 8：主控制轴）
+    # 真实语料实测 norm 5.50 / imp 4.79，方向"受损更少"符合临床预期（C16）。
+    atom_keep = {}
+    if args.atom_keep:
+        if args.atom_keep == "auto":
+            from ..data.markers import moca_band as _band
+            buckets = {}
+            for r in train:
+                if r.get("moca") is None or not (r.get("transcript") or "").strip():
+                    continue
+                buckets.setdefault(_band(float(r["moca"]))[2], []).append(
+                    len(atom_hits(r["transcript"])))
+            overall = np.mean([len(atom_hits(r["transcript"])) for r in train
+                               if r.get("transcript")]) if train else 5.0
+            for lv in range(4):
+                v = buckets.get(lv, [])
+                atom_keep[lv] = int(round(float(np.mean(v)))) if len(v) >= 5 else int(round(overall))
+            print(f"[atom] 按分箱的原子覆盖目标：{atom_keep}")
+        else:
+            k = int(args.atom_keep)
+            atom_keep = {lv: k for lv in range(4)}
+
+    args.atom_keep_map = atom_keep if atom_keep else {}
+
     # ---- 采样：按目标类别均衡，限制每类条数
     rng = np.random.default_rng(cfg["seed"])
     order = rng.permutation(len(train))
@@ -356,6 +383,9 @@ def main(args):
         # 给模型的是"整段总次数"（由每百字速率换算），不是速率本身
         abs_budget = {} if args.no_budget else scale_budget(budgets[lv], n_chars)
         budget_str = marker_budget_prompt(abs_budget, lang=lg)
+        if atom_keep:
+            a = atom_prompt(keep_k=atom_keep[lv], lang=lg)
+            budget_str = (budget_str + "\n" + a) if budget_str else a
         spk = describe_speaker(r, lang=lg)
         p = build_prompt(txt, {"moca": tmoca, "level": lv} if scheme == "moca" else {"level": lv},
                          budget_str, use_cotam=gen_cfg.get("use_cotam", True),
@@ -457,6 +487,8 @@ if __name__ == "__main__":
     ap.add_argument("--marker-tol", type=float, default=0.5, help="标记数允许的相对偏差")
     ap.add_argument("--no-budget", action="store_true",
                     help="不给标记预算（消融对照臂：纯改写、不做 marker 控制）")
+    ap.add_argument("--atom-keep", default=None,
+                    help="原子覆盖控制：auto=按真实分箱均值，或给整数 K（只说清 K 个要素）")
     ap.add_argument("--thinking", action="store_true", help="允许模型输出思维链（默认关闭）")
     ap.add_argument("--recalibrate-budget", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
