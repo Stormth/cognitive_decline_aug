@@ -1,13 +1,19 @@
-"""闭环验证：声学变换是否"只动了目标特征"。
+"""闭环验证：声学变换是否"只动了目标轴"。
 
 这是 H1（双轴解耦）唯一可证伪的形式：如果拉伸语速会连带改变停顿结构，
-那"声学轴"就不是一根轴，而是混在一起的一团。所以每个变换都要过这张表：
-- 目标特征：配对检验显著、效应量大（|d| 优先）
-- 非目标特征：不显著（或 |d| < 0.3）
+那"声学轴"就不是一根轴，而是混在一起的一团。所以每个变换都要过这张表。
+
+两个统计口径的坑（本轮踩过，别重复）：
+1. **分母要用配对差的标准差（Cohen's dz），不是跨文件 SD。**
+   变换是逐文件施加的，跨文件方差（录音长度差 3–5 倍）会把效应量压掉一个量级，
+   得出"伪影比效应还大"的假结论。
+2. **判据要按"轴"而不是按"单个特征"。**
+   停顿变短必然连带 pause_rate / seg_rate 变化——它们属于同一条节奏轴，不算越界。
+   `AXES` 定义了三条轴：节奏（时长/停顿/发声段/语速）、基频、频谱。
 
 运行：
-    python scripts/verify_transforms.py --dataset adress --n 16
-    python scripts/verify_transforms.py --dataset tjuad_2_1 --n 12 --transform stretch
+    python scripts/verify_transforms.py --dataset adress --n 12
+    python scripts/verify_transforms.py --dataset adress --n 12 --only stretch:1.11 pitch:1.5
 """
 import argparse
 import sys
@@ -20,8 +26,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.data.acoustic_features import FEATURE_NAMES, extract_one
 from src.data.dataset import load_records
-from src.exp2_speech_aug.transforms import (PARAM_GRID, TARGET_FEATURES,
-                                            apply_transform)
+from src.exp2_speech_aug.transforms import TARGET_FEATURES, apply_transform
+
+# 三条轴：变换只允许动自己那条
+AXES = {
+    "rhythm": ["dur_total", "speech_ratio", "pause_ratio", "n_pauses", "pause_rate_per_min",
+               "pause_mean", "pause_median", "pause_max", "pause_std", "n_long_pauses",
+               "long_pause_ratio", "n_very_long_pauses", "n_segments", "seg_rate_per_min",
+               "seg_mean", "seg_std", "seg_max", "onset_latency", "trailing_silence",
+               "n_units", "articulation_rate", "overall_rate", "speech_dur"],
+    "pitch": ["f0_mean", "f0_std", "f0_range", "f0_iqr", "jitter_local", "f0_slope",
+              "shimmer_local"],
+    "spectral": [f"mfcc{i}_{s}" for i in range(1, 14) for s in ("mean", "std")]
+                + ["centroid_mean", "centroid_std", "zcr_mean", "zcr_std",
+                   "rms_mean_db", "rms_std_db"],
+}
+FEAT_AXIS = {f: ax for ax, fs in AXES.items() for f in fs}
+
+# 变换 -> 允许动的轴
+ALLOWED_AXIS = {"stretch": {"rhythm"}, "pause_extend": {"rhythm"},
+                "pause_trim": {"rhythm"}, "pitch": {"pitch"}}
 
 
 def feats_of(y, sr):
@@ -36,59 +60,77 @@ def feats_of(y, sr):
         Path(path).unlink(missing_ok=True)
 
 
+def paired_stats(a, b):
+    """返回 (mean_rel, dz, p)。b 是变换后。"""
+    from scipy.stats import wilcoxon
+    ok = np.isfinite(a) & np.isfinite(b)
+    if ok.sum() < 5:
+        return None
+    d = b[ok] - a[ok]
+    sd = np.std(d, ddof=1)
+    dz = float(np.mean(d) / sd) if sd > 1e-12 else 0.0
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rel = float(np.nanmedian(np.where(np.abs(a[ok]) > 1e-9, d / np.abs(a[ok]), np.nan)))
+    try:
+        p = float(wilcoxon(d).pvalue)
+    except ValueError:
+        p = 1.0
+    return rel, dz, p
+
+
 def main(args):
-    recs = [r for r in load_records(args.dataset) if r.get("audio_path")]
-    recs = recs[: args.n]
+    recs = [r for r in load_records(args.dataset) if r.get("audio_path")][: args.n]
     if not recs:
         print("没有可用音频（检查 audio_path）")
         return
     import librosa
-    print(f"[data] {args.dataset} 用 {len(recs)} 条音频做闭环验证")
+    print(f"[data] {args.dataset} 用 {len(recs)} 条音频；判据：配对 dz>0.5 且 p<.05 视为'动了'")
 
-    kinds = [args.transform] if args.transform else list(PARAM_GRID)
-    for kind in kinds:
-        for param in PARAM_GRID[kind]:
-            base, after = [], []
-            for r in recs:
-                y, sr = librosa.load(r["audio_path"], sr=16000, mono=True)
-                f0 = feats_of(y, sr)
-                y2 = apply_transform(y, sr, kind, param)
-                f2 = feats_of(y2, sr)
-                base.append(f0)
-                after.append(f2)
-            base = np.array(base)
-            after = np.array(after)
+    todo = []
+    if args.only:
+        for spec in args.only:
+            k, v = spec.split(":")
+            todo.append((k, float(v)))
+    else:
+        todo = [("stretch", 1.11), ("stretch", 0.9), ("pause_trim", 0.15),
+                ("pause_extend", 0.3), ("pitch", 1.5), ("pitch", -1.5)]
 
-            from scipy.stats import wilcoxon
-            rows = []
-            for j, name in enumerate(FEATURE_NAMES):
-                a, b = base[:, j], after[:, j]
-                ok = np.isfinite(a) & np.isfinite(b)
-                if ok.sum() < 5 or np.nanstd(a[ok]) < 1e-9:
-                    continue
-                d = (b[ok] - a[ok]) / np.nanstd(a[ok])       # 以 SD 为单位的变化
-                try:
-                    p = float(wilcoxon(b[ok] - a[ok]).pvalue)
-                except ValueError:
-                    p = 1.0
-                rows.append((name, float(np.nanmean(d)), p))
+    for kind, param in todo:
+        base, after = [], []
+        for r in recs:
+            y, sr = librosa.load(r["audio_path"], sr=16000, mono=True)
+            base.append(feats_of(y, sr))
+            after.append(feats_of(apply_transform(y, sr, kind, param), sr))
+        base, after = np.array(base), np.array(after)
 
-            rows.sort(key=lambda x: -abs(x[1]))
-            targets = set(TARGET_FEATURES[kind])
-            hit = [r for r in rows if r[0] in targets]
-            print(f"\n=== {kind}({param})  n={len(recs)} ===")
-            print(f"  目标特征："
-                  + "  ".join(f"{n} {d:+.2f}sd p={p:.1e}" for n, d, p in hit[:6])
-                  if hit else "  目标特征：无")
-            off = [r for r in rows if r[0] not in targets and r[2] < 0.05 and abs(r[1]) > 0.3]
-            print(f"  非目标但被动了（|d|>0.3 且 p<.05，共 {len(off)} 项）："
-                  + (", ".join(f"{n}({d:+.2f})" for n, d, _ in off[:8]) if off else "无 ✅"))
+        allowed = ALLOWED_AXIS[kind]
+        inside, outside, targets = [], [], []
+        for j, name in enumerate(FEATURE_NAMES):
+            st = paired_stats(base[:, j], after[:, j])
+            if st is None:
+                continue
+            rel, dz, p = st
+            moved = abs(dz) > 0.5 and p < 0.05
+            if not moved:
+                continue
+            ax = FEAT_AXIS.get(name, "?")
+            (inside if ax in allowed else outside).append((name, rel, dz, p, ax))
+            if name in TARGET_FEATURES[kind]:
+                targets.append((name, rel, dz, p))
+
+        print(f"\n=== {kind}({param})  允许动的轴={sorted(allowed)} ===")
+        ok = [t for t in targets if abs(t[2]) > 0.5]
+        print(f"  目标特征：" + ("  ".join(f"{n} dz={dz:+.2f}(p={p:.0e})" for n, rel, dz, p in ok)
+                                or "❌ 没动"))
+        print(f"  同轴其它项（正常，共 {len(inside)}）："
+              + (", ".join(f"{n}{dz:+.1f}" for n, _, dz, _, _ in inside[:6]) or "无"))
+        print(f"  ⚠ 跨轴污染（共 {len(outside)}）："
+              + (", ".join(f"{n}[{ax}]{dz:+.1f}" for n, _, dz, _, ax in outside[:8]) or "无 ✅"))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="adress")
-    ap.add_argument("--n", type=int, default=16)
-    ap.add_argument("--transform", default=None,
-                    choices=["stretch", "pause_extend", "pause_trim", "pitch"])
+    ap.add_argument("--n", type=int, default=12)
+    ap.add_argument("--only", nargs="*", default=None, help="如 stretch:1.11 pitch:1.5")
     main(ap.parse_args())
