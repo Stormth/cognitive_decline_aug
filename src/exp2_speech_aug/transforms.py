@@ -136,7 +136,20 @@ def pitch(y, sr, n_steps=1.5):
     return librosa.effects.pitch_shift(y.astype(np.float32), sr=sr, n_steps=float(n_steps))
 
 
+def null_shift(y, sr, ms=10.0):
+    """空对照：整段波形平移 ms 毫秒（物理内容不变，只改帧对齐）。
+
+    用来测"特征估计器的噪声地板"：如果平移 10ms 就让 jitter/f0 动 1 个 SD，
+    那前面测到的"跨轴污染"大部分是对齐噪声，不是变换本身引入的。
+    """
+    pad = int(sr * ms / 1000)
+    if pad <= 0 or pad >= len(y):
+        return y.copy()
+    return np.concatenate([y[pad:], np.zeros(pad, dtype=y.dtype)])
+
+
 TRANSFORMS = {
+    "null_shift": null_shift,
     "stretch": stretch,
     "stretch_sox": stretch_sox,
     "pause_extend": pause_extend,
