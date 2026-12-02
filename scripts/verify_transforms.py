@@ -117,7 +117,7 @@ def main(args):
                 continue
             ax = FEAT_AXIS.get(name, "?")
             (inside if ax in allowed else outside).append((name, rel, dz, p, ax))
-            if name in TARGET_FEATURES[kind]:
+            if name in TARGET_FEATURES.get(kind, []):
                 targets.append((name, rel, dz, p))
 
         print(f"\n=== {kind}({param})  允许动的轴={sorted(allowed)} ===")
