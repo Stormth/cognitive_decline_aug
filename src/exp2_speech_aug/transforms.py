@@ -22,6 +22,7 @@ SR_DEFAULT = 16000
 # 每个变换的"目标特征"（用于闭环验证：这些必须动，其余不应动）
 TARGET_FEATURES = {
     "stretch": ["dur_total", "articulation_rate", "overall_rate", "speech_ratio"],
+    "stretch_sox": ["dur_total", "articulation_rate", "overall_rate", "speech_ratio"],
     "pause_extend": ["pause_ratio", "pause_mean", "n_long_pauses", "long_pause_ratio"],
     "pause_trim": ["pause_ratio", "pause_mean", "n_long_pauses"],
     "pitch": ["f0_mean", "f0_std"],
@@ -30,6 +31,7 @@ TARGET_FEATURES = {
 # 每个变换的默认参数网格（后续扫倍数用）
 PARAM_GRID = {
     "stretch": [0.9, 0.94, 1.06, 1.11],
+    "stretch_sox": [0.9, 1.11],
     "pause_extend": [0.15, 0.30],
     "pause_trim": [0.15],
     "pitch": [-1.5, 1.5],
@@ -82,9 +84,34 @@ def _cut_silence(y, sr, start_s, end_s, keep_s):
 
 # ------------------------------------------------------------------ 变换
 def stretch(y, sr, rate=1.1):
-    """语速缩放（保基频）：rate>1 变快。"""
+    """语速缩放（librosa 相位声码器）：rate>1 变快。
+
+    ⚠ 实测（`verify_transforms.py`）会污染基频轴：f0_std / jitter_local / f0_slope
+    各动约 1 个标准差。优先用 `stretch_sox`（WSOLA，保基频更好）。
+    """
     import librosa
     return librosa.effects.time_stretch(y.astype(np.float32), rate=float(rate))
+
+
+def stretch_sox(y, sr, rate=1.1):
+    """语速缩放（sox WSOLA `tempo` 滤镜）：对基频微结构比相位声码器友好。
+
+    WSOLA 只做时间轴重排，不改采样点，理论上不产生 jitter 伪影；
+    实测差异见 README C27。
+    """
+    import shutil
+    import subprocess
+    import tempfile
+    import soundfile as sf
+    if shutil.which("sox") is None:      # 本地 Windows 没装 sox，退回 librosa
+        return stretch(y, sr, rate)
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = f"{d}/in.wav", f"{d}/out.wav"
+        sf.write(src, y, sr)
+        subprocess.run(["sox", src, dst, "tempo", f"{float(rate):.3f}"],
+                       check=True, capture_output=True)
+        out, _ = sf.read(dst, dtype="float32")
+    return out
 
 
 def pause_extend(y, sr, extra=0.3, max_pauses=12):
@@ -111,6 +138,7 @@ def pitch(y, sr, n_steps=1.5):
 
 TRANSFORMS = {
     "stretch": stretch,
+    "stretch_sox": stretch_sox,
     "pause_extend": pause_extend,
     "pause_trim": pause_trim,
     "pitch": pitch,
