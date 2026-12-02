@@ -58,7 +58,8 @@ def _metrics(y, pred, prob, target):
             else bin_metrics(y, pred, prob))
 
 
-def run_arm(recs, y, groups, synth, target, factors, folds, repeats, seed, dup=False):
+def run_arm(recs, y, groups, synth, target, factors, folds, repeats, seed, dup=False,
+            clf_kw=None):
     """跑一个臂。
 
     返回 (pooled, per_fold)：
@@ -93,7 +94,8 @@ def run_arm(recs, y, groups, synth, target, factors, folds, repeats, seed, dup=F
                     add = sample_synth(avail, n_add, seed + 100 * rep, target)
                 if add is None:
                     continue
-                pred, prob, _ = fit_predict(tr + add, va, target, seed=seed)
+                pred, prob, _ = fit_predict(tr + add, va, target, seed=seed,
+                                            **(clf_kw or {}))
                 pred = np.asarray(pred)
                 acc[f]["y"].extend(y_va.tolist())
                 acc[f]["p"].extend(pred.tolist())
@@ -151,6 +153,9 @@ def main(args):
     print(f"[data] {args.dataset} n={len(recs)} speakers={len(set(groups))} "
           f"pos_rate={y.mean():.3f}")
 
+    clf_kw = {"C": args.clf_c, "max_features": args.max_features, "min_df": args.min_df}
+    print(f"[clf] {clf_kw}")
+
     arms = [("none", None, False), ("dup", None, True)]
     for spec in (args.synth or []):
         name, path = spec.split("=", 1)
@@ -161,7 +166,8 @@ def main(args):
     table, folds_of = {}, {}
     for name, pool, dup in arms:
         pooled, per_fold = run_arm(recs, y, groups, pool, args.target, args.factors,
-                                   args.folds, args.repeats, args.seed, dup=dup)
+                                   args.folds, args.repeats, args.seed, dup=dup,
+                                   clf_kw=clf_kw)
         table[name] = {str(k): v for k, v in pooled.items()}
         folds_of[name] = per_fold
 
@@ -220,5 +226,8 @@ if __name__ == "__main__":
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--clf-c", type=float, default=1.0, help="LinearSVC 的 C")
+    ap.add_argument("--max-features", type=int, default=50000)
+    ap.add_argument("--min-df", type=int, default=2)
     ap.add_argument("--out", default=None)
     main(ap.parse_args())

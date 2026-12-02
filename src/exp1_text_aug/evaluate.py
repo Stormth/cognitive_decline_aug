@@ -66,14 +66,19 @@ def load_records_safe(ds):
 
 
 # ------------------------------------------------------------------ 模型
-def make_vec():
+def make_vec(max_features=50000, min_df=2):
     from sklearn.feature_extraction.text import TfidfVectorizer
-    return TfidfVectorizer(analyzer="char_wb", ngram_range=(1, 3), min_df=2,
-                           max_features=50000, sublinear_tf=True)
+    return TfidfVectorizer(analyzer="char_wb", ngram_range=(1, 3), min_df=min_df,
+                           max_features=max_features, sublinear_tf=True)
 
 
-def fit_predict(train, val_or_test, target, seed=42):
-    """返回 (pred, prob, 词表大小)。分类用 LinearSVC，回归用 Ridge。"""
+def fit_predict(train, val_or_test, target, seed=42, C=1.0, max_features=50000,
+                min_df=2):
+    """返回 (pred, prob, 词表大小)。分类用 LinearSVC，回归用 Ridge。
+
+    C / max_features / min_df 可调：用来检验"增广是否有害取决于模型容量"
+    （README C22）——如果强正则下增广不再有害，说明问题在探针而非增广。
+    """
     from sklearn.svm import LinearSVC
     from sklearn.linear_model import Ridge
     from sklearn.pipeline import make_pipeline
@@ -82,7 +87,7 @@ def fit_predict(train, val_or_test, target, seed=42):
     texts_tr = [r["transcript"] for r in train]
     texts_te = [r["transcript"] for r in val_or_test]
     ytr = np.array([_y(r, target) for r in train])
-    vec = make_vec()
+    vec = make_vec(max_features=max_features, min_df=min_df)
     Xtr = vec.fit_transform(texts_tr)
     Xte = vec.transform(texts_te)
 
@@ -91,7 +96,7 @@ def fit_predict(train, val_or_test, target, seed=42):
         return model.predict(Xte), None, Xtr.shape[1]
 
     ytr = ytr.astype(int)
-    clf = make_pipeline(Normalizer(), LinearSVC(C=1.0, dual=True, max_iter=5000,
+    clf = make_pipeline(Normalizer(), LinearSVC(C=C, dual=True, max_iter=5000,
                                                random_state=seed)).fit(Xtr, ytr)
     pred = clf.predict(Xte)
     n_cls = len(np.unique(ytr))
