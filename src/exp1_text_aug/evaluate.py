@@ -66,14 +66,23 @@ def load_records_safe(ds):
 
 
 # ------------------------------------------------------------------ 模型
-def make_vec(max_features=50000, min_df=2):
+VEC_SPECS = {
+    # char_wb：本项目内部默认（中文没有词边界，字符 n-gram 更稳）
+    "char": dict(analyzer="char_wb", ngram_range=(1, 3)),
+    # word：与 Hlédiková 2022 等英文艺文对齐的探针（论文用 word n-gram + SVM）
+    "word": dict(analyzer="word", ngram_range=(1, 2), lowercase=True),
+}
+
+
+def make_vec(max_features=50000, min_df=2, vec="char"):
     from sklearn.feature_extraction.text import TfidfVectorizer
-    return TfidfVectorizer(analyzer="char_wb", ngram_range=(1, 3), min_df=min_df,
-                           max_features=max_features, sublinear_tf=True)
+    spec = VEC_SPECS.get(vec, VEC_SPECS["char"])
+    return TfidfVectorizer(min_df=min_df, max_features=max_features,
+                           sublinear_tf=True, **spec)
 
 
 def fit_predict(train, val_or_test, target, seed=42, C=1.0, max_features=50000,
-                min_df=2):
+                min_df=2, vec="char"):
     """返回 (pred, prob, 词表大小)。分类用 LinearSVC，回归用 Ridge。
 
     C / max_features / min_df 可调：用来检验"增广是否有害取决于模型容量"
@@ -87,9 +96,9 @@ def fit_predict(train, val_or_test, target, seed=42, C=1.0, max_features=50000,
     texts_tr = [r["transcript"] for r in train]
     texts_te = [r["transcript"] for r in val_or_test]
     ytr = np.array([_y(r, target) for r in train])
-    vec = make_vec(max_features=max_features, min_df=min_df)
-    Xtr = vec.fit_transform(texts_tr)
-    Xte = vec.transform(texts_te)
+    vectorizer = make_vec(max_features=max_features, min_df=min_df, vec=vec)
+    Xtr = vectorizer.fit_transform(texts_tr)
+    Xte = vectorizer.transform(texts_te)
 
     if target == "moca":
         model = Ridge(alpha=1.0).fit(Xtr, ytr)
@@ -126,6 +135,7 @@ def sample_synth(synth, n, seed, target):
 
 # ------------------------------------------------------------------ 主流程
 def main(args):
+    VEC = getattr(args, "vec", "char")
     cfg = load_exp("exp1_text_aug")
     paths = load_paths("local" if args.dry_run else None)
     ds = args.dataset or cfg["dataset"]
@@ -159,7 +169,7 @@ def main(args):
     y_test = np.array([_y(r, target) for r in test]) if test else None
 
     print(f"\n=== 基线（只用真实 train={len(train)}）===")
-    pred_v0, prob_v0, vocab = fit_predict(train, val, target, seed=seeds[0])
+    pred_v0, prob_v0, vocab = fit_predict(train, val, target, seed=seeds[0], vec=VEC)
     base_val = (reg_metrics(y_val, pred_v0) if target == "moca"
                 else bin_metrics(y_val, pred_v0, prob_v0))
     print("  val: " + ", ".join(f"{k}={v:.4f}" for k, v in base_val.items()))
@@ -177,7 +187,7 @@ def main(args):
         scores = []
         for s in seeds:
             add = sample_synth(synth, n_add, s, target) if n_add > 0 else []
-            pred, prob, _ = fit_predict(train + add, val, target, seed=s)
+            pred, prob, _ = fit_predict(train + add, val, target, seed=s, vec=VEC)
             met = (reg_metrics(y_val, pred) if target == "moca"
                    else bin_metrics(y_val, pred, prob))
             scores.append(met)
@@ -206,8 +216,8 @@ def main(args):
     if test:
         print(f"\n=== 测试集（只评一次，factor={best['factor']}）===")
         add = sample_synth(synth, best["n_add"], seeds[0], target) if best["n_add"] else []
-        pred_t0, prob_t0, _ = fit_predict(train, test, target, seed=seeds[0])
-        pred_t1, prob_t1, _ = fit_predict(train + add, test, target, seed=seeds[0])
+        pred_t0, prob_t0, _ = fit_predict(train, test, target, seed=seeds[0], vec=VEC)
+        pred_t1, prob_t1, _ = fit_predict(train + add, test, target, seed=seeds[0], vec=VEC)
         if target == "moca":
             m0, m1 = reg_metrics(y_test, pred_t0), reg_metrics(y_test, pred_t1)
             for k in m0:
@@ -235,6 +245,7 @@ if __name__ == "__main__":
     ap.add_argument("--factors", type=float, nargs="+", default=None)
     ap.add_argument("--seeds", type=int, nargs="+", default=None)
     ap.add_argument("--bootstrap", type=int, default=None)
+    ap.add_argument("--vec", default="char", choices=["char", "word"])
     ap.add_argument("--no-save", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())

@@ -153,7 +153,8 @@ def main(args):
     print(f"[data] {args.dataset} n={len(recs)} speakers={len(set(groups))} "
           f"pos_rate={y.mean():.3f}")
 
-    clf_kw = {"C": args.clf_c, "max_features": args.max_features, "min_df": args.min_df}
+    clf_kw = {"C": args.clf_c, "max_features": args.max_features,
+              "min_df": args.min_df, "vec": args.vec}
     print(f"[clf] {clf_kw}")
 
     arms = [("none", None, False), ("dup", None, True)]
@@ -226,6 +227,8 @@ if __name__ == "__main__":
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--vec", default="char", choices=["char", "word"],
+                    help="char=中文默认；word=与英文艺文对齐")
     ap.add_argument("--clf-c", type=float, default=1.0, help="LinearSVC 的 C")
     ap.add_argument("--max-features", type=int, default=50000)
     ap.add_argument("--min-df", type=int, default=2)
