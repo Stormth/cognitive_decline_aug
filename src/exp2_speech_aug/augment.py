@@ -42,7 +42,7 @@ def main(args):
 
     recs = [r for r in load_records(args.dataset) if r.get("audio_path")]
     if args.train_only:
-        off = resolve_official({"split": {}}, None, recs, dataset=args.dataset)
+        off = resolve_official({"split": {}}, "auto", recs, dataset=args.dataset)
         if off:
             tr_idx, _, name = off
             recs = [recs[i] for i in tr_idx]
