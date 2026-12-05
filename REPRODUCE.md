@@ -352,6 +352,43 @@ outputs/exp1/filtered_tjuad_2_1.jsonl            # 过滤后
 
 ---
 
+## Step 4b · 跑 Exp2 音频轴增广（一条龙）
+
+前置：`librosa`、`sox`、`soundfile`（集群的 `Pytorch_for_LDBH` 环境里都有）。
+
+```bash
+# 全部四步：合成信号自检 -> 真实音频轴正交验证 -> 生成副本 -> 下游 CV
+bash scripts/run_exp2.sh adress pause_trim:0.3
+```
+
+拆开跑（出问题时好定位）：
+
+```bash
+# 1) 纯 numpy 自检，不需要数据；改完变换逻辑先跑这个
+python scripts/selftest_transforms.py
+
+# 2) 真实音频上验证"只动目标轴"。判据：目标 dz>0.5 且 p<.05；轴外污染 ≤2 项
+#    同时打印物理检查（时长比 / 稳定段 F0 比），用来区分"音频真变了"与"聚合口径变了"
+python scripts/verify_transforms.py --dataset adress --n 10 \
+    --only null_shift:10 pause_extend:0.3 pause_trim:0.3
+
+# 3) 生成配对副本（默认只用官方 train，标 aug_of 防跨折泄漏）
+python -m src.exp2_speech_aug.augment --dataset adress \
+    --transform pause_trim:0.3 --out-dir outputs/exp2/aug_trim
+
+# 4) 同文本轨的协议：speaker 分组 CV + dup 对照 + 逐折配对 Wilcoxon
+python scripts/ablate_cv_audio.py --dataset adress --target binary \
+    --aug outputs/exp2/aug_trim/augmented.jsonl --factors 1.0 1.5 2.0
+```
+
+**两条硬约束（都是踩过坑换来的）**
+- 插静音必须用**文件自身的底噪**填充，不能用 `np.zeros`：VAD 阈值取自身百分位，
+  零样本会把阈值拉下来，停顿反而检不出（README C26/C30）。
+- `pause_trim` 的 cap 不得小于 **0.25s**：截到 0.15s 正好等于 VAD 最短停顿，
+  等于把停顿删掉而不是截短（C31）。
+
+---
+
 ## Step 5 · 读懂结果（避免踩坑）
 
 1. **别只看绝对准确率**：用 RER = 增益/(100−基线) 消除基线高低影响，才能跨方法比。
@@ -382,10 +419,13 @@ nvi                          # 监控 GPU
 | 数据预处理 | ✅ ADReSS / NCMMSC / TJU-AD 全跑通（共享盘，无需申请） | Step 2 |
 | Exp0 文本基线 | ✅ ADReSS 0.750/0.880、TJU-AD 0.704；BERT-chinese 探针失效（0.426） | Step 3 |
 | Exp0 音频基线 | ✅ ADReSS both 0.809、TJU-AD temporal 0.620（≈单特征上限） | Step 3 |
-| Exp1 反事实文本增广 | 🔄 中文 + MoCA 分级已实现，正在打样 50/类 | Step 4 |
-| Exp2/3 语音轨（TTS 条件 + 停顿控制） | ⏳ 接口占位 | — |
+| Exp1 反事实文本增广 | ❌ 已结案：9 个臂 × 2 目标 × 2 容量，无一致增益；自由改写显著有害（README C18-C25） | Step 4 |
+| Exp2 音频轴（受控信号变换） | 🔄 变换 bug 已修、自检通过、下游就绪；待真实音频验证 | Step 4b |
 
-**建议的推进顺序**：Exp1 中文打样（质量过关）→ 倍数扫描出 RER → 复现 CoSTA/Rashidi 增益作对照
-→ TJU-AD 四任务聚合 → 语音轨。
+**建议的推进顺序**：`run_exp2.sh` 出轴正交验证 → 过关则做下游增广 → 否则如实写负结果
+→ TJU-AD 四任务聚合。文本轨不再投入。
+
+**当前阻塞**：集群登录节点 `frp.dang.group:55310` 返回 `Connection reset`，
+所有 GPU 节点都要经它跳转，因此 GPU 侧任务全部不可达。隧道恢复后按 Step 4b 直接跑。
 
 复现中任何一步卡住，把终端输出发我，我按报错定位。
