@@ -49,6 +49,9 @@ ALLOWED_AXIS = {"null_shift": set(), "add_noise": {"spectral"}, "stretch": {"rhy
                 "pitch": {"pitch"}}
 
 
+VAD = "relative"          # 由 --vad 覆盖；改口径后同一变换的"污染"会变，必须一起报
+
+
 def feats_of(y, sr):
     """写临时 wav 再抽特征，保证与训练时走同一条代码路径。"""
     import soundfile as sf
@@ -56,7 +59,7 @@ def feats_of(y, sr):
         sf.write(f.name, y, sr)
         path = f.name
     try:
-        return np.array(extract_one(path))
+        return np.array(extract_one(path, vad_mode=VAD))
     finally:
         Path(path).unlink(missing_ok=True)
 
@@ -104,12 +107,15 @@ def paired_stats(a, b):
 
 
 def main(args):
+    global VAD
+    VAD = args.vad
     recs = [r for r in load_records(args.dataset) if r.get("audio_path")][: args.n]
     if not recs:
         print("没有可用音频（检查 audio_path）")
         return
     import librosa
-    print(f"[data] {args.dataset} 用 {len(recs)} 条音频；判据：配对 dz>0.5 且 p<.05 视为'动了'")
+    print(f"[data] {args.dataset} 用 {len(recs)} 条音频；VAD={VAD}；"
+          f"判据：配对 dz>0.5 且 p<.05 视为'动了'")
 
     todo = []
     if args.only:
@@ -167,4 +173,5 @@ if __name__ == "__main__":
     ap.add_argument("--dataset", default="adress")
     ap.add_argument("--n", type=int, default=12)
     ap.add_argument("--only", nargs="*", default=None, help="如 stretch:1.11 pitch:1.5")
+    ap.add_argument("--vad", default="relative", choices=["relative", "floor", "absolute"])
     main(ap.parse_args())

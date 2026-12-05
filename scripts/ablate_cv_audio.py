@@ -38,10 +38,11 @@ def _y(r, target):
     return int(r["label"])
 
 
-def feats(recs, ds, tag):
+def feats(recs, ds, tag, vad="relative"):
     def compute():
-        return extract_temporal_features(recs, verbose=False)
-    return cached_matrix("audio", f"{ds}_{tag}", "temporal61",
+        return extract_temporal_features(recs, verbose=False, vad_mode=vad)
+    # 缓存键里必须带 VAD 口径，否则换口径会读到旧特征
+    return cached_matrix("audio", f"{ds}_{tag}_{vad}", "temporal61",
                          audio_items(recs), compute)
 
 
@@ -164,13 +165,13 @@ def main(args):
     print(f"[data] {args.dataset} n={len(recs)} speakers={len(set(groups))} "
           f"pos_rate={y.mean():.3f}")
 
-    X = feats(recs, args.dataset, "real")
+    X = feats(recs, args.dataset, "real", args.vad)
     aug_rows, Xaug = [], np.zeros((0, X.shape[1]))
     if args.aug:
         aug_rows = [r for r in read_jsonl(args.aug) if r.get("audio_path")]
         for r in aug_rows:
             r.setdefault("label_bin", 0 if int(r.get("label", 0)) == 0 else 1)
-        Xaug = feats(aug_rows, Path(args.aug).parent.name, "aug")
+        Xaug = feats(aug_rows, Path(args.aug).parent.name, "aug", args.vad)
         print(f"[aug] {len(aug_rows)} 条副本 <- {args.aug}")
 
     arms = [("none", False), ("dup", True)]
@@ -231,4 +232,5 @@ if __name__ == "__main__":
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--vad", default="relative", choices=["relative", "floor", "absolute"])
     main(ap.parse_args())

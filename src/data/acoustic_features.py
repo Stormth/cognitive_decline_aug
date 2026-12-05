@@ -74,8 +74,19 @@ def _merge_runs(runs, min_gap):
     return out
 
 
-def _vad(y, sr):
-    """自适应能量 VAD。返回 (voiced_mask, hop_seconds)。"""
+def _vad(y, sr, mode="relative", delta_db=8.0):
+    """能量 VAD。返回 (voiced_mask, hop_seconds, db)。
+
+    mode:
+      "relative"  —— 默认。阈值 = p10 + clip(0.35·(p95−p10), 5, 12) dB。
+                     在 SNR 差异巨大的语料上稳定（见下方注释），但对"底噪被抬高"敏感：
+                     加噪声 → p10 上移、动态范围变小 → 阈值相对上移 → 更多帧判成停顿。
+      "floor"     —— 阈值 = p10 + delta_db（固定抬升量）。底噪和阈值一起平移，
+                     因此对录音增益/噪声更稳健，代价是对"整体动态范围很窄"的录音可能偏松。
+      "absolute"  —— 阈值 = delta_db 当作绝对 dBFS（如 -35）。
+
+    三种口径都保留，是为了能把"特征定义"和"数据"分开检验（README C36 的成因）。
+    """
     import librosa
 
     frame_length = int(0.025 * sr)
@@ -90,7 +101,14 @@ def _vad(y, sr):
     # 都有，用 peak-32dB 这种绝对规则会把安静录音整条判成静音（实测 speech_ratio
     # 从 0.47 掉到 0.10）。相对规则在同批数据上稳定落在 0.2~0.8。
     rng = p95 - p10
-    thr = p10 + float(np.clip(0.35 * rng, 5.0, 12.0))
+    if mode == "relative":
+        thr = p10 + float(np.clip(0.35 * rng, 5.0, 12.0))
+    elif mode == "floor":
+        thr = p10 + float(delta_db)
+    elif mode == "absolute":
+        thr = float(delta_db)
+    else:
+        raise ValueError(f"未知 vad mode: {mode}")
     voiced = db > thr
     if voiced.size >= 5:  # 中值滤波去毛刺（50ms 窗）
         from scipy.ndimage import median_filter
@@ -106,7 +124,7 @@ def _safe(fn, default=np.nan):
         return default
 
 
-def extract_one(path, transcript=None, sr=16000):
+def extract_one(path, transcript=None, sr=16000, vad_mode="relative", delta_db=8.0):
     """单文件 -> 长度固定的特征向量（顺序与 FEATURE_NAMES 一致）。"""
     import librosa
 
@@ -119,7 +137,7 @@ def extract_one(path, transcript=None, sr=16000):
     if peak > 1e-6:
         y = y * (0.99 / peak)  # 消掉录音增益差异
 
-    voiced, hop_s, db = _vad(y, sr)
+    voiced, hop_s, db = _vad(y, sr, mode=vad_mode, delta_db=delta_db)
     n_frames = voiced.size
     frame_s = hop_s
 
@@ -225,9 +243,11 @@ def extract_one(path, transcript=None, sr=16000):
     return np.array([f.get(k, np.nan) for k in FEATURE_NAMES], dtype=float)
 
 
-def extract_temporal_features(records, sr=16000, verbose=True):
+def extract_temporal_features(records, sr=16000, verbose=True,
+                              vad_mode="relative", delta_db=8.0):
     """批量提取。返回 (X, names)，X 里 NaN 保留，由训练侧 impute。"""
-    X = np.vstack([extract_one(r["audio_path"], r.get("transcript"), sr=sr)
+    X = np.vstack([extract_one(r["audio_path"], r.get("transcript"), sr=sr,
+                               vad_mode=vad_mode, delta_db=delta_db)
                    for r in records])
     if verbose:
         n_bad = int(np.isnan(X).all(axis=1).sum())
