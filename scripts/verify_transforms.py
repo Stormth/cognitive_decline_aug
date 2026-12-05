@@ -44,7 +44,7 @@ AXES = {
 FEAT_AXIS = {f: ax for ax, fs in AXES.items() for f in fs}
 
 # 变换 -> 允许动的轴
-ALLOWED_AXIS = {"null_shift": set(), "stretch": {"rhythm"}, "stretch_sox": {"rhythm"},
+ALLOWED_AXIS = {"null_shift": set(), "add_noise": {"spectral"}, "stretch": {"rhythm"}, "stretch_sox": {"rhythm"},
                 "pause_extend": {"rhythm"}, "pause_trim": {"rhythm"},
                 "pitch": {"pitch"}}
 
@@ -117,7 +117,7 @@ def main(args):
             k, v = spec.split(":")
             todo.append((k, float(v)))
     else:
-        todo = [("null_shift", 10.0), ("stretch", 1.11), ("stretch_sox", 1.11), ("stretch_sox", 0.9),
+        todo = [("add_noise", 15.0), ("null_shift", 10.0), ("stretch", 1.11), ("stretch_sox", 1.11), ("stretch_sox", 0.9),
                 ("pause_trim", 0.3), ("pause_extend", 0.3),
                 ("pitch", 1.5), ("pitch", -1.5)]
 

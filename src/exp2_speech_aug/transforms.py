@@ -23,6 +23,7 @@ SR_DEFAULT = 16000
 TARGET_FEATURES = {
     "stretch": ["dur_total", "articulation_rate", "overall_rate", "speech_ratio"],
     "stretch_sox": ["dur_total", "articulation_rate", "overall_rate", "speech_ratio"],
+    "add_noise": [],            # 无目标轴：它动的是干扰，不是信号
     "pause_extend": ["pause_ratio", "pause_mean", "n_long_pauses", "long_pause_ratio"],
     "pause_trim": ["pause_ratio", "pause_mean", "n_long_pauses"],
     "pitch": ["f0_mean", "f0_std"],
@@ -32,6 +33,7 @@ TARGET_FEATURES = {
 PARAM_GRID = {
     "stretch": [0.9, 0.94, 1.06, 1.11],
     "stretch_sox": [0.9, 1.11],
+    "add_noise": [20.0, 12.0],
     "pause_extend": [0.15, 0.30],
     "pause_trim": [0.3, 0.4],
     "pitch": [-1.5, 1.5],
@@ -178,6 +180,22 @@ def pitch(y, sr, n_steps=1.5):
     return librosa.effects.pitch_shift(y.astype(np.float32), sr=sr, n_steps=float(n_steps))
 
 
+def add_noise(y, sr, snr_db=15.0, seed=0):
+    """加白噪声到指定 SNR（默认 15dB）。
+
+    这是**只动干扰、不动信号**的对照：噪声落在频谱/信道一侧，
+    不应改变停顿结构与基频。若"噪声增广"中性或有益、而"停顿增广"有害，
+    就说明该增广的是 nuisance，不是承载认知信号的那条轴。
+    """
+    rng = np.random.default_rng(int(seed))
+    power = float(np.mean(np.asarray(y, dtype=np.float64) ** 2)) + 1e-12
+    noise = rng.standard_normal(len(y)).astype(np.float32)
+    noise *= np.sqrt(power / (10 ** (snr_db / 10)))
+    out = y + noise
+    peak = float(np.max(np.abs(out))) if len(out) else 0.0
+    return out * (0.99 / peak) if peak > 0.99 else out
+
+
 def null_shift(y, sr, ms=10.0):
     """空对照：整段波形平移 ms 毫秒（物理内容不变，只改帧对齐）。
 
@@ -192,6 +210,7 @@ def null_shift(y, sr, ms=10.0):
 
 TRANSFORMS = {
     "null_shift": null_shift,
+    "add_noise": add_noise,
     "stretch": stretch,
     "stretch_sox": stretch_sox,
     "pause_extend": pause_extend,

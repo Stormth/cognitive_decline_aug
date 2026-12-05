@@ -107,6 +107,12 @@ def run_arm(recs, X, y, groups, aug_rows, Xaug, target, factors, folds, repeats,
                 pred, prob, _ = tuned_fit_predict(Xtr, ytr, X[va_i], gtr,
                                                   task=("reg" if target == "moca" else "clf"),
                                                   verbose=False)
+                # _fit_one 返回 predict_proba 的 (n,2)，二元指标只要正类那一列
+                if prob is not None and np.ndim(prob) == 2:
+                    prob = np.asarray(prob)[:, 1]
+                # _fit_one 返回 predict_proba 的 (n,2)，二元指标只要正类那一列
+                if prob is not None and np.ndim(prob) == 2:
+                    prob = np.asarray(prob)[:, 1]
                 acc[f]["y"].extend(y_va.tolist())
                 acc[f]["p"].extend(np.asarray(pred).tolist())
                 if prob is not None:
@@ -173,7 +179,10 @@ def main(args):
 
     table, folds_of = {}, {}
     for name, dup in arms:
-        res, per_fold = run_arm(recs, X, y, groups, aug_rows, Xaug, args.target,
+        # none / dup 两臂绝不能吃到增广池（否则 "none@1.5" 其实就是 aug@1.5）
+        pool_rows = aug_rows if name == "aug" else []
+        pool_X = Xaug if name == "aug" else Xaug[:0]
+        res, per_fold = run_arm(recs, X, y, groups, pool_rows, pool_X, args.target,
                                 args.factors, args.folds, args.repeats, args.seed,
                                 dup=dup)
         table[name] = res
