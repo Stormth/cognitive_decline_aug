@@ -45,7 +45,9 @@ def feats(recs, ds, tag, vad="relative", kind="temporal"):
         model = "microsoft/wavlm-base-plus"
 
         def compute_w2v():
-            return extract_audio_features([r["audio_path"] for r in recs], model, "cuda")
+            import torch
+            dev = "cuda" if torch.cuda.is_available() else "cpu"
+            return extract_audio_features([r["audio_path"] for r in recs], model, dev)
 
         return cached_matrix("audio", f"{ds}_{tag}", "wavlm_meanstd",
                              audio_items(recs), compute_w2v)

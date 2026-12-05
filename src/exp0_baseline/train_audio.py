@@ -65,11 +65,22 @@ def extract_audio_features(audio_paths, model_name, device, pool="mean_std"):
         if sr != 16000:
             import torchaudio
             speech = torchaudio.functional.resample(speech, sr, 16000)
-        inputs = processor(speech.squeeze(0), sampling_rate=16000,
-                           return_tensors="pt", padding=True).input_values.to(device)
-        with torch.no_grad():
-            out = model(inputs)
-        h = out.last_hidden_state  # (1, T, 768)
+        # 分窗前向：WavLM 的相对位置偏置是 O(T²)，整条 40–60s 录音一次前向要吃 8GB+。
+        # 按 ≤10s 切窗、各自取帧、最后统一池化，既省显存又保留"全片统计"。
+        wav = speech.squeeze(0)
+        win = 16000 * 10
+        chunks = [wav[i:i + win] for i in range(0, len(wav), win)] or [wav]
+        chunks = [c for c in chunks if len(c) >= 4000][:12]      # 丢掉 <0.25s 的尾巴
+        if not chunks:
+            chunks = [wav]
+        hs = []
+        for c in chunks:
+            inputs = processor(c, sampling_rate=16000,
+                               return_tensors="pt", padding=True).input_values.to(device)
+            with torch.no_grad():
+                out = model(inputs)
+            hs.append(out.last_hidden_state)                      # (1, T_c, 768)
+        h = torch.cat(hs, dim=1)                                  # 拼接所有窗的帧
         mu = h.mean(dim=1).cpu().numpy().squeeze(0)
         if pool == "mean":
             feats.append(mu)
