@@ -61,6 +61,30 @@ def feats_of(y, sr):
         Path(path).unlink(missing_ok=True)
 
 
+def f0_probe(y, sr):
+    """在能量最高的 300ms 窗上估 F0（一个稳定元音段，比全文件 pyin 快且更"物理"）。
+
+    用途：区分"音频真的变了"与"只是文件级特征聚合口径变了"。
+    如果 stretch 后这一个稳定段的 F0 几乎不变（比值≈1.00），
+    那么文件级 f0_std/f0_iqr 的变化就只能来自统计口径，而不是基频被改。
+    """
+    import librosa
+    win = int(0.3 * sr)
+    hop = int(0.05 * sr)
+    if len(y) < win:
+        return float("nan")
+    rms = librosa.feature.rms(y=y, frame_length=win, hop_length=hop)[0]
+    i = int(np.argmax(rms)) * hop
+    seg = y[i:i + win]
+    if len(seg) < win // 2:
+        return float("nan")
+    try:
+        f0 = librosa.yin(seg, fmin=60, fmax=400, sr=sr)
+    except Exception:
+        return float("nan")
+    return float(np.nanmedian(f0))
+
+
 def paired_stats(a, b):
     """返回 (mean_rel, dz, p)。b 是变换后。"""
     from scipy.stats import wilcoxon
@@ -98,11 +122,16 @@ def main(args):
                 ("pitch", 1.5), ("pitch", -1.5)]
 
     for kind, param in todo:
-        base, after = [], []
+        base, after, dur_ratio, f0_ratio = [], [], [], []
         for r in recs:
             y, sr = librosa.load(r["audio_path"], sr=16000, mono=True)
+            y2 = apply_transform(y, sr, kind, param)
             base.append(feats_of(y, sr))
-            after.append(feats_of(apply_transform(y, sr, kind, param), sr))
+            after.append(feats_of(y2, sr))
+            dur_ratio.append(len(y2) / max(len(y), 1))
+            f1, f2 = f0_probe(y, sr), f0_probe(y2, sr)
+            if np.isfinite(f1) and np.isfinite(f2) and f1 > 0:
+                f0_ratio.append(f2 / f1)
         base, after = np.array(base), np.array(after)
 
         allowed = ALLOWED_AXIS[kind]
@@ -121,6 +150,9 @@ def main(args):
                 targets.append((name, rel, dz, p))
 
         print(f"\n=== {kind}({param})  允许动的轴={sorted(allowed)} ===")
+        if dur_ratio:
+            print(f"  物理检查：时长×{np.median(dur_ratio):.3f}"
+                  + (f"，稳定段 F0×{np.median(f0_ratio):.3f}" if f0_ratio else ""))
         ok = [t for t in targets if abs(t[2]) > 0.5]
         print(f"  目标特征：" + ("  ".join(f"{n} dz={dz:+.2f}(p={p:.0e})" for n, rel, dz, p in ok)
                                 or "❌ 没动"))
