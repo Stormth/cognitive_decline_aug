@@ -94,7 +94,7 @@ def main(args):
             todo.append((k, float(v)))
     else:
         todo = [("null_shift", 10.0), ("stretch", 1.11), ("stretch_sox", 1.11), ("stretch_sox", 0.9),
-                ("pause_trim", 0.15), ("pause_extend", 0.3),
+                ("pause_trim", 0.3), ("pause_extend", 0.3),
                 ("pitch", 1.5), ("pitch", -1.5)]
 
     for kind, param in todo:

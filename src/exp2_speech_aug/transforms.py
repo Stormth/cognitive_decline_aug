@@ -33,7 +33,7 @@ PARAM_GRID = {
     "stretch": [0.9, 0.94, 1.06, 1.11],
     "stretch_sox": [0.9, 1.11],
     "pause_extend": [0.15, 0.30],
-    "pause_trim": [0.15],
+    "pause_trim": [0.3, 0.4],
     "pitch": [-1.5, 1.5],
 }
 
@@ -68,18 +68,51 @@ def _silence_runs(y, sr, frame_ms=25, hop_ms=10, rel_db=28, min_pause=0.15):
     return runs
 
 
+def _floor_pad(y, sr, n_samples):
+    """用文件自身最安静的片段拼出底噪，代替数字静音（np.zeros）。
+
+    为什么不能用 zeros（C26 的成因）：VAD 阈值取自身 p10/p95 百分位，
+    插入 −120 dB 的零会把 p10 拉到 −120 dB，阈值随之下移，
+    真实停顿（约 −50 dB）反而被判成语音，于是"加了静音，pause_ratio 反降"。
+    用真实底噪填充，dB 分布形状不变，阈值也就稳定。
+    """
+    win = max(int(0.05 * sr), 1)
+    n = len(y) // win
+    if n < 2:
+        return np.zeros(n_samples, dtype=y.dtype)
+    rms = np.sqrt(np.mean(y[:n * win].reshape(n, win) ** 2, axis=1) + 1e-12)
+    # 取 p10 分位的窗口，且增益 1.0：必须与文件自身的静音电平一致。
+    # 若再压 6dB（曾这么做过），p10 会被拉低 → 阈值随之下移 → 停顿又检不出来。
+    order = np.argsort(rms)
+    i = int(order[max(int(0.1 * n), 0)])
+    seg = y[i * win:(i + 1) * win]
+    reps = int(np.ceil(n_samples / max(len(seg), 1)))
+    return np.tile(seg, reps)[:n_samples].astype(y.dtype)
+
+
+def _fade_concat(a, b, fade):
+    """交叉淡化拼接，避免剪切点产生咔哒（C29 的成因）。"""
+    if fade <= 1 or len(a) < fade or len(b) < fade:
+        return np.concatenate([a, b])
+    ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+    return np.concatenate([a[:-fade],
+                           a[-fade:] * (1 - ramp) + b[:fade] * ramp,
+                           b[fade:]])
+
+
 def _insert_silence(y, sr, at_s, dur_s):
-    """在 at_s 秒处插入 dur_s 秒静音（不改采样率）。"""
+    """在 at_s 秒处插入 dur_s 秒"底噪静音"（不改采样率）。"""
     i = int(at_s * sr)
-    pad = np.zeros(int(dur_s * sr), dtype=y.dtype)
+    pad = _floor_pad(y, sr, int(dur_s * sr))
     return np.concatenate([y[:i], pad, y[i:]])
 
 
-def _cut_silence(y, sr, start_s, end_s, keep_s):
-    """把 [start_s, end_s) 的静音截到 keep_s 秒。"""
+def _cut_silence(y, sr, start_s, end_s, keep_s, fade_ms=10.0):
+    """把 [start_s, end_s) 的静音截到 keep_s 秒，并在接缝处交叉淡化。"""
     s, e = int(start_s * sr), int(end_s * sr)
     keep = int(keep_s * sr)
-    return np.concatenate([y[:s], y[s:s + keep], y[e:]])
+    fade = int(sr * fade_ms / 1000)
+    return _fade_concat(y[:s + keep], y[e:], fade)
 
 
 # ------------------------------------------------------------------ 变换
@@ -122,8 +155,17 @@ def pause_extend(y, sr, extra=0.3, max_pauses=12):
     return y
 
 
-def pause_trim(y, sr, cap=0.15):
-    """把超过 cap 秒的停顿截到 cap 秒（从后往前处理，避免索引错位）。"""
+# VAD 的最短停顿是 150ms；cap 若取到 0.15，截完的停顿正好落在检出边界上，
+# 会被当成"没有停顿"（实测静音段个数直接归零）。所以下限设成 1.7 倍。
+MIN_CAP = 0.25
+
+
+def pause_trim(y, sr, cap=0.3):
+    """把超过 cap 秒的停顿截到 cap 秒（从后往前处理，避免索引错位）。
+
+    cap 不得低于 MIN_CAP，否则"截短"会变成"删掉"。
+    """
+    cap = max(float(cap), MIN_CAP)
     runs = [r for r in _silence_runs(y, sr) if r[1] - r[0] > cap]
     for s, e in sorted(runs, key=lambda r: r[0], reverse=True):
         y = _cut_silence(y, sr, s, e, cap)
