@@ -26,7 +26,27 @@ from ..common.splits import resolve_official
 from ..data.dataset import load_records
 
 
+def _patch_torchaudio_load():
+    """让 torchaudio.load 走 soundfile。
+
+    本环境 torch 2.15 的 torchaudio 把 load 转发给 torchcodec（未安装，且装不上匹配版本），
+    直接用会抛 "TorchCodec is required"。F5-TTS 内部只用来读参考音频，
+    用 soundfile 读成 [1, T] 的 float32 即可，语义一致。
+    """
+    import soundfile as sf
+    import torch
+    import torchaudio
+
+    def _load(path, **kw):
+        data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+        wav = torch.from_numpy(data.mean(axis=1))
+        return wav.unsqueeze(0), sr
+
+    torchaudio.load = _load
+
+
 def build_f5(ckpt_dir, device="cuda"):
+    _patch_torchaudio_load()
     from f5_tts.api import F5TTS
     ckpt = Path(ckpt_dir) / "F5TTS_v1_Base" / "model_1250000.safetensors"
     vocab = Path(ckpt_dir) / "F5TTS_v1_Base" / "vocab.txt"
