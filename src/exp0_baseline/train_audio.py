@@ -45,9 +45,18 @@ def extract_audio_features(audio_paths, model_name, device, pool="mean_std"):
     pool="mean"：只取均值，768 维（旧行为，用于与历史结果对齐）。
     """
     import torch
-    from transformers import Wav2Vec2Processor, Wav2Vec2Model
-    processor = Wav2Vec2Processor.from_pretrained(model_name)
-    model = Wav2Vec2Model.from_pretrained(model_name).to(device).eval()
+    from transformers import AutoConfig
+
+    # wav2vec2 与 wavlm 的 Processor/Model 类不能混用（拿 Wav2Vec2Model 加载 WavLM 会报错）
+    mt = AutoConfig.from_pretrained(model_name).model_type
+    if mt == "wavlm":
+        from transformers import Wav2Vec2FeatureExtractor as _Proc
+        from transformers import WavLMModel as _Model
+    else:
+        from transformers import Wav2Vec2Model as _Model
+        from transformers import Wav2Vec2Processor as _Proc
+    processor = _Proc.from_pretrained(model_name)
+    model = _Model.from_pretrained(model_name).to(device).eval()
     feats = []
     for i, p in enumerate(audio_paths):
         speech, sr = _load_wav(p)
