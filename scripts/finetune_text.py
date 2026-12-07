@@ -51,7 +51,10 @@ def load_tokenizer(model_dir):
     if not os.path.exists(vocab):
         raise FileNotFoundError(f"{model_dir} 既无 tokenizer_config.json 也无 vocab.txt")
     from transformers import BertTokenizerFast
-    return BertTokenizerFast(vocab_file=vocab, do_lower_case=False)
+    # 注意：transformers 5.x 里 BertTokenizerFast(vocab_file=...) 会被忽略，
+    # 得到只有 5 个特殊 token 的空词表（所有词都变 [UNK]，实测准确率 0.465）。
+    # 正确参数名是 vocab=。
+    return BertTokenizerFast(vocab=vocab, do_lower_case=False)
 
 
 def make_xy(recs):
