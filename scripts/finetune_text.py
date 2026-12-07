@@ -82,8 +82,19 @@ def train_once(model_dir, tr_texts, tr_y, ev_texts, ev_y, seed, epochs, lr, bs, 
 
     torch.manual_seed(seed)
     np.random.seed(seed)
-    model = AutoModelForSequenceClassification.from_pretrained(
-        model_dir, num_labels=2).to(device)
+    # BioBERT 官方 config.json 没有 model_type 字段，AutoConfig 会直接报
+    # "Unrecognized model"。用 BertConfig 显式接管即可。
+    import json as _json
+    import os as _os
+    from transformers import BertConfig, BertForSequenceClassification
+    cfg_path = _os.path.join(model_dir, "config.json")
+    cfg_raw = _json.load(open(cfg_path, encoding="utf-8"))
+    cfg_raw.setdefault("model_type", "bert")
+    cfg = BertConfig(**{k: v for k, v in cfg_raw.items()
+                        if k in BertConfig().to_dict()})
+    cfg.num_labels = 2
+    model = BertForSequenceClassification.from_pretrained(
+        model_dir, config=cfg).to(device)
     ds = DS(tr_texts, tr_y)
     dl = DataLoader(ds, batch_size=bs, shuffle=True)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
