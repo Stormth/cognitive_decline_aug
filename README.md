@@ -101,6 +101,9 @@
 | C47 | **ADReSSo 已接入主流程（237 条，音频齐全）** | `scripts/prepare_adresso.py`：train 166（cn 79 / ad 87，全有 MMSE）、test 71（Control 36 / AD 35，官方标签）；字段与 ADReSS 完全一致 | ✅ 实测 |
 | C48 | **ADReSSo 文本基线：acc 0.831 / AUC 0.919** | 官方划分、word 1–2gram TF-IDF + LinearSVC：test acc **0.831**、F1 0.833、MCC 0.663、AUC 0.919（val 0.735）。对照 DECT 论文：BioBERT 基线 80.95、RoBERTa 85.71、DECT 90.48 | ✅ 实测（`eval_adresso_binary.json`） |
 
+| C49 | **ADReSSo 上 BioBERT 微调探针可用，基线 acc 0.73 / AUC 0.86** | 官方划分、5 epoch、lr 2e-5、3 seeds：acc **0.728±0.029**、F1 0.744、MCC 0.463、AUC **0.858±0.021**（3ep 时 acc 0.723 / AUC 0.804）。对照 DECT 报告的 BioBERT 基线 80.95 —— 他们的训练细节未公开，暂不作等号 | ✅ 实测（`logs/ft_sweep.log`） |
+| C50 | **`transformers` 5.x 的 tokenizer 陷阱：`BertTokenizerFast(vocab_file=...)` 被忽略** | 传 `vocab_file=` 时词表只剩 5 个特殊 token，所有词变 `[UNK]`，微调准确率 0.465（等于乱猜）；改传 `vocab=` 后恢复到 0.746。BioBERT 官方仓库只有 vocab.txt、没有 tokenizer_config，这个坑必踩 | ✅ 实测 |
+
 > 一句话现状：**两条增广轨都结案了——文本与声学都没有可靠增益；声学里"动信号轴"的臂显著掉点
 > （C35），"动干扰"的臂中性（C36）。真正的收获是一串可复现的测量结论：
 > 标记无效（C15）、原子有效（C16）、对齐只止损（C19）、VAD 是自指阈值且对信噪比敏感（C26/C36）。
