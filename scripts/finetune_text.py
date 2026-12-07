@@ -34,6 +34,26 @@ MODELS = {
 }
 
 
+def load_tokenizer(model_dir):
+    """兼容只有 vocab.txt 的 checkpoint（BioBERT 官方仓库就是这种）。
+
+    transformers 5.x 移除了慢速 tokenizer，AutoTokenizer 在缺 tokenizer_config.json
+    时会尝试"转换"，进而索要 sentencepiece/protobuf。直接从 vocab 造 BertTokenizerFast
+    最稳（BioBERT 是 cased，do_lower_case=False）。
+    """
+    import os
+
+    from transformers import AutoTokenizer
+
+    if os.path.exists(os.path.join(model_dir, "tokenizer_config.json")):
+        return AutoTokenizer.from_pretrained(model_dir)
+    vocab = os.path.join(model_dir, "vocab.txt")
+    if not os.path.exists(vocab):
+        raise FileNotFoundError(f"{model_dir} 既无 tokenizer_config.json 也无 vocab.txt")
+    from transformers import BertTokenizerFast
+    return BertTokenizerFast(vocab_file=vocab, do_lower_case=False)
+
+
 def make_xy(recs):
     return [r["transcript"] for r in recs], np.array([int(r["label"]) for r in recs])
 
@@ -44,9 +64,7 @@ def train_once(model_dir, tr_texts, tr_y, ev_texts, ev_y, seed, epochs, lr, bs, 
     from transformers import (AutoModelForSequenceClassification, AutoTokenizer,
                               get_linear_schedule_with_warmup)
 
-    # use_fast=False：BioBERT 的 vocab.txt 走 BertTokenizer 即可，
-    # 免掉 fast 转换对 sentencepiece/protobuf 的依赖（本环境反复踩）
-    tok = AutoTokenizer.from_pretrained(model_dir, use_fast=False)
+    tok = load_tokenizer(model_dir)
 
     class DS(Dataset):
         def __init__(self, texts, ys):
