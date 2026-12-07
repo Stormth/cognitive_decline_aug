@@ -44,7 +44,9 @@ def train_once(model_dir, tr_texts, tr_y, ev_texts, ev_y, seed, epochs, lr, bs, 
     from transformers import (AutoModelForSequenceClassification, AutoTokenizer,
                               get_linear_schedule_with_warmup)
 
-    tok = AutoTokenizer.from_pretrained(model_dir)
+    # use_fast=False：BioBERT 的 vocab.txt 走 BertTokenizer 即可，
+    # 免掉 fast 转换对 sentencepiece/protobuf 的依赖（本环境反复踩）
+    tok = AutoTokenizer.from_pretrained(model_dir, use_fast=False)
 
     class DS(Dataset):
         def __init__(self, texts, ys):
