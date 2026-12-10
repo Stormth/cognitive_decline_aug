@@ -389,7 +389,8 @@ def main(args):
         spk = describe_speaker(r, lang=lg)
         p = build_prompt(txt, {"moca": tmoca, "level": lv} if scheme == "moca" else {"level": lv},
                          budget_str, use_cotam=gen_cfg.get("use_cotam", True),
-                         lang=lg, speaker=spk, moca=tmoca)
+                         lang=lg, speaker=spk, moca=tmoca,
+                         len_ratio=getattr(args, "length_ratio", None))
         prompts.append(p)
         meta.append((r, mode, lv, tmoca, tlabel, lg, abs_budget))
 
@@ -458,6 +459,7 @@ def main(args):
         "target_class_counts": dict(counts), "quality": dict(stats),
         "budgets": {str(k): v for k, v in budgets.items()},
         "budget_source": "calibrated" if budget_stats else "config",
+        "length_ratio": getattr(args, "length_ratio", None),
         "gen_model": gen_cfg.get("local_model"), "seconds": round(dt, 1),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -489,6 +491,9 @@ if __name__ == "__main__":
                     help="不给标记预算（消融对照臂：纯改写、不做 marker 控制）")
     ap.add_argument("--atom-keep", default=None,
                     help="原子覆盖控制：auto=按真实分箱均值，或给整数 K（只说清 K 个要素）")
+    ap.add_argument("--length-ratio", type=float, default=None,
+                    help="A2 剂量-反应：目标长度相对原话的比例（如 0.9/0.8/0.7），"
+                         "prompt 里给 ±10%% 容差；默认沿用固定 0.8–1.2")
     ap.add_argument("--thinking", action="store_true", help="允许模型输出思维链（默认关闭）")
     ap.add_argument("--recalibrate-budget", action="store_true")
     ap.add_argument("--dry-run", action="store_true")

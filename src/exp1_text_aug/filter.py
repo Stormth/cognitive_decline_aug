@@ -13,6 +13,7 @@ from ..common.config import load_exp, load_paths
 from ..common.io import read_jsonl, write_jsonl
 from ..data.dataset import load_records
 from ..data.markers import extract_markers, marker_rates, ks_stat, detect_lang
+from ..data.atoms import atom_hits
 
 
 def embed_similarity(model, texts, ref_texts):
@@ -110,20 +111,35 @@ def main(args):
         lo = args.min_sim if args.min_sim is not None else fc["min_similarity"]
         hi = args.max_sim if args.max_sim is not None else fc["max_similarity"]
 
-    kept, dropped = [], {"sim": 0, "atom": 0, "empty": 0}
+    # C24：atom 控制臂会**故意**丢掉一部分原文词面，词面相似度阈值天然会把
+    # 它刷掉（32/198）。因此 atom 臂改用尺度无关的"原子集合重合度"判据，
+    # 词面相似度只记录、不设卡；可选再卡"实际命中数与目标 K 的偏差"。
+    atom_set = args.atom_criterion == "atom-set"
+    kept, dropped = [], {"sim": 0, "atom": 0, "empty": 0, "atom_jaccard": 0, "atom_dev": 0}
     for r, s, ref in zip(synth, sims, refs):
         if not (r["transcript"] or "").strip():
             dropped["empty"] += 1
             continue
-        if not (lo <= s <= hi):
+        if not atom_set and not (lo <= s <= hi):
             dropped["sim"] += 1
             continue
+        A, B = set(atom_hits(ref)), set(atom_hits(r["transcript"]))
+        aj = len(A & B) / len(A | B) if (A | B) else 0.0
+        if atom_set:
+            if aj < args.min_atom_jaccard:
+                dropped["atom_jaccard"] += 1
+                continue
+            k = r.get("atom_keep")
+            if args.max_atom_dev >= 0 and k is not None and abs(len(B) - int(k)) > args.max_atom_dev:
+                dropped["atom_dev"] += 1
+                continue
         ov = atom_overlap(ref, r["transcript"])
-        if fc.get("require_atom_preserve", True) and ov < args.min_atom_overlap:
+        if not atom_set and fc.get("require_atom_preserve", True) and ov < args.min_atom_overlap:
             dropped["atom"] += 1
             continue
         r["_similarity"] = float(s)
         r["_atom_overlap"] = round(float(ov), 3)
+        r["_atom_jaccard"] = round(float(aj), 3)
         kept.append(r)
     print(f"过滤：保留 {len(kept)}/{len(synth)}，丢弃 {dropped}")
 
@@ -159,5 +175,11 @@ if __name__ == "__main__":
     ap.add_argument("--out-tag", default="", help="输出文件名后缀")
     ap.add_argument("--min-sim", type=float, default=None, help="相似度下限（ngram 默认 0.15）")
     ap.add_argument("--max-sim", type=float, default=None, help="相似度上限（ngram 默认 0.95）")
+    ap.add_argument("--atom-criterion", choices=["lexical", "atom-set"], default="lexical",
+                    help="atom-set=用原子集合 Jaccard 代替词面相似度（C24，原子控制臂专用）")
+    ap.add_argument("--min-atom-jaccard", type=float, default=0.5,
+                    help="atom-set 判据下：源文/合成文原子集合 Jaccard 下限")
+    ap.add_argument("--max-atom-dev", type=int, default=-1,
+                    help="atom-set 判据下：实际命中数与 atom_keep 目标的最大偏差，-1=不卡")
     ap.add_argument("--dry-run", action="store_true")
     main(ap.parse_args())

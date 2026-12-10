@@ -155,13 +155,15 @@ def describe_speaker(rec, lang="zh"):
     return ", ".join(parts) if parts else "a Chinese older adult"
 
 
-def _len_span(text, lang):
+def _len_span(text, lang, ratio=None):
     n = len(text) if lang == "zh" else len(text.split())
+    if ratio:  # A2 剂量-反应：把"改写幅度"变成可控变量（±10% 容差）
+        return n, max(1, int(n * ratio * 0.9)), max(1, int(n * ratio * 1.1))
     return n, int(n * 0.8), int(n * 1.2)
 
 
 def build_prompt(source, target, budget_str, use_cotam=True, lang="zh",
-                 speaker="", moca=None, n_chars=None):
+                 speaker="", moca=None, n_chars=None, len_ratio=None):
     """拼 prompt。
 
     target: 目标状态的短描述（如 "中度受损" / "moderate impairment"）；
@@ -180,7 +182,7 @@ def build_prompt(source, target, budget_str, use_cotam=True, lang="zh",
     zh_name, en_name, _ = moca_band(moca) if moca is not None else (None, None, lv)
     band = (zh_name if lang == "zh" else en_name) or target or ""
     behavior = BEHAVIOR[lang].get(lv, BEHAVIOR[lang][1])
-    n, lo, hi = _len_span(source, lang)
+    n, lo, hi = _len_span(source, lang, ratio=len_ratio)
     if lang == "zh":
         return COTAM_ZH.format(moca=("—" if moca is None else f"{moca:g}"), band=band,
                                behavior=behavior, budget=budget_str,

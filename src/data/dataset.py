@@ -23,7 +23,15 @@ def load_records(dataset="adresso", split=None, dry_run=False):
             f"未找到 {p}。真实数据只在集群 {paths['data_root']} 上加载，"
             "不要把数据复制到本地；本机验证请用 --dry-run。数据准备见 README。"
         )
-    return read_jsonl(p)
+    recs = read_jsonl(p)
+    # 老数据（如 ADReSS）把 audio_path 存成相对仓库根的路径；统一解析成绝对路径，
+    # 这样从 worktree / 其他 cwd 运行也能取到音频。
+    root = Path(paths["project_root"])
+    for r in recs:
+        ap = r.get("audio_path")
+        if ap and not Path(ap).is_absolute():
+            r["audio_path"] = str(root / ap)
+    return recs
 
 
 def build_splits(cfg, dry_run=False):
