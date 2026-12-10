@@ -182,6 +182,13 @@ def main(args):
     aug_rows, Xaug = [], np.zeros((0, X.shape[1]))
     if args.aug:
         aug_rows = [r for r in read_jsonl(args.aug) if r.get("audio_path")]
+        # augmented.jsonl 里可能存的是相对仓库根的路径；从 worktree 运行时需解析
+        from src.common.config import load_paths
+        root = Path(load_paths()["project_root"])
+        for r in aug_rows:
+            ap = r["audio_path"]
+            if not Path(ap).is_absolute():
+                r["audio_path"] = str(root / ap)
         for r in aug_rows:
             r.setdefault("label_bin", 0 if int(r.get("label", 0)) == 0 else 1)
         Xaug = feats(aug_rows, Path(args.aug).parent.name, "aug", args.vad, args.feat)

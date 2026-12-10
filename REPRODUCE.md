@@ -389,6 +389,84 @@ python scripts/ablate_cv_audio.py --dataset adress --target binary \
 
 ---
 
+## Step 4c · A1/B1/A2：效度与机制实验
+
+### A1 · VAD 三口径对照
+```bash
+# 每个口径各跑一次（TJU-AD；ADReSS 把 dataset 换掉即可）
+for vm in relative floor absolute; do
+  python -m scripts.acoustic_report --dataset tjuad_2_1 --vad-mode $vm \
+      --out outputs/exp0/acoustic_report_$vm.json
+done
+# 对照停顿族方向/显著性；核心 5 项应 5/5 同向（C60）
+python -m scripts.vad_compare --dataset tjuad_2_1 \
+    --reports outputs/exp0/acoustic_report_rel.json \
+              outputs/exp0/acoustic_report_floor.json \
+              outputs/exp0/acoustic_report_abs.json \
+    --names relative floor absolute \
+    --out outputs/exp0/vad_compare_tjuad.json
+
+# 下游音频基线也要带上口径（缓存键含口径，不会读旧特征）
+python -m src.exp0_baseline.train_audio --dataset tjuad_2_1 --official-split auto \
+    --target binary --audio-feat temporal --vad-mode absolute --tune on
+```
+
+### A2 · 长度比剂量-反应
+```bash
+# 三档各生成一批（约 75 条/档）；再用同一 CV 协议比较 ΔAUC/ΔMAE
+for r in 0.9 0.8 0.7; do
+  python -m src.exp1_text_aug.generate --dataset tjuad_2_1 --backend local \
+      --tag a2r${r/./} --length-ratio $r --limit-per-target-class 25 \
+      --marker-retry 0 --no-budget
+done
+python -m scripts.length_dose_response --dataset tjuad_2_1 --target binary \
+    --specs 0.9=outputs/exp1/generated_tjuad_2_1_a2r09_moca.jsonl \
+            0.8=outputs/exp1/generated_tjuad_2_1_a2r08_moca.jsonl \
+            0.7=outputs/exp1/generated_tjuad_2_1_a2r07_moca.jsonl \
+    --factor 1.25 --out outputs/exp1/length_dose_response.json
+```
+
+### B1 · 配对反事实（RankSVM）
+```bash
+python -m scripts.pairwise_counterfactual --dataset tjuad_2_1 \
+    --synth outputs/exp1/filtered_tjuad_2_1_atom_j.jsonl \
+    --pair-source synth --out outputs/exp1/cv_pair_atom_j_synth.json
+# pair-source: synth / real / all；三种都失败见 C61
+```
+
+### P3 · 四任务聚合（正结果，C65）
+```bash
+# 291 个 common speakers；单任务 / concat / ensemble 三臂同协议 CV
+python -m scripts.multitask_aggregate --target binary --folds 5 --repeats 5 --seed 42 \
+    --out outputs/exp0/multitask_agg_binary.json
+# 换两个划分种子确认方向（42 / 7 / 2024）
+python -m scripts.multitask_aggregate --target binary --seed 7 \
+    --out outputs/exp0/multitask_agg_binary_seed7.json
+# MoCA 回归目标
+python -m scripts.multitask_aggregate --target moca --seed 42 \
+    --out outputs/exp0/multitask_agg_moca.json
+```
+
+### 主图
+```bash
+python -m scripts.plot_main_figures   # -> outputs/figs/
+```
+
+---
+
+## Step 4d · 英文 LSLP/DECT 线（并行协作者，一键脚本）
+
+```bash
+# LSLP 生成（gen venv）→ 池化/QC → dup/shuffle 对照 → BioBERT 四臂 × 8 seeds
+bash scripts/run_exp1_dect.sh adresso   # ADReSSo 166/71
+bash scripts/run_exp1_dect.sh adress    # ADReSS  108/48
+```
+
+这条线的核心教训：**必须报 dup（复制真实文本）对照**。ADReSSo 上 dup +5.8pp 大于 LSLP +3.7pp；
+ADReSS 上排序相反且测试集只有 48 人。下一步是 5 折 CV × 8 种子（speaker 分组）再判臂间差异。
+
+---
+
 ## Step 5 · 读懂结果（避免踩坑）
 
 1. **别只看绝对准确率**：用 RER = 增益/(100−基线) 消除基线高低影响，才能跨方法比。
@@ -419,13 +497,15 @@ nvi                          # 监控 GPU
 | 数据预处理 | ✅ ADReSS / NCMMSC / TJU-AD 全跑通（共享盘，无需申请） | Step 2 |
 | Exp0 文本基线 | ✅ ADReSS 0.750/0.880、TJU-AD 0.704；BERT-chinese 探针失效（0.426） | Step 3 |
 | Exp0 音频基线 | ✅ ADReSS both 0.809、TJU-AD temporal 0.620（≈单特征上限） | Step 3 |
-| Exp1 反事实文本增广 | ❌ 已结案：9 个臂 × 2 目标 × 2 容量，无一致增益；自由改写显著有害（README C18-C25） | Step 4 |
-| Exp2 音频轴（受控信号变换） | 🔄 变换 bug 已修、自检通过、下游就绪；待真实音频验证 | Step 4b |
+| Exp1 反事实文本增广 | ❌ 已结案：9 个臂 × 2 目标 × 2 容量，无一致增益；自由改写显著有害（README C18-C25/C59） | Step 4 |
+| Exp2 音频轴（受控信号变换） | ❌ 已结案：trim 显著有害、extend/noise 中性；absolute VAD 下结论复现（C35/C36/C62） | Step 4b |
+| A1 VAD 效度 | ✅ 中英双数据集，核心停顿特征三口径同向（C60） | Step 4c |
+| A2 长度剂量-反应 | 🔄 生成中，分析脚本就绪 | Step 4c |
+| B1 配对反事实 | ⚠️ 线性 RankSVM 首轮失败（C61），BERT 级对比模型待定 | Step 4c |
 
-**建议的推进顺序**：`run_exp2.sh` 出轴正交验证 → 过关则做下游增广 → 否则如实写负结果
-→ TJU-AD 四任务聚合。文本轨不再投入。
+**建议的推进顺序**：A2 剂量-反应出图 → B1 再试一次 BERT 对比 → P3 四任务聚合
+→ 写"标记效度 + 增广边界"的测量章节。文本/音频增广不再投入新预算。
 
-**当前阻塞**：集群登录节点 `frp.dang.group:55310` 返回 `Connection reset`，
-所有 GPU 节点都要经它跳转，因此 GPU 侧任务全部不可达。隧道恢复后按 Step 4b 直接跑。
+**当前阻塞**：无（隧道已恢复）。TJU-AD 发表授权需与数据所有者确认。
 
 复现中任何一步卡住，把终端输出发我，我按报错定位。

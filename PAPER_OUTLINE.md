@@ -26,7 +26,7 @@ and a Positive Multi-Task Baseline for Cognitive Impairment Detection**
 - 贡献列表（3 条）：
   1. 双轴解耦 + 原子覆盖控制 + 尺度无关过滤的增广框架；
   2. 8 个文本臂 + 3 个音频臂 × 2 目标的统一对照，全部无可靠增益；
-  3. 效度测量：marker 反向/无信号（C15）、原子覆盖是主信号（C16）、停顿关联跨 VAD 稳健（C39）。
+  3. 效度测量：marker 反向/无信号（C15）、原子覆盖是主信号（C16）、停顿关联跨 VAD 稳健（C60）。
 
 ## 2. Related Work
 - 语音认知障碍检测：ADReSS/ADReSSo、TJU-AD、NCMMSC。
@@ -36,13 +36,13 @@ and a Positive Multi-Task Baseline for Cognitive Impairment Detection**
 ## 3. Framework
 - 图 1：真实语料 → 原子/marker 抽取 → 分箱锚定 → CoTAM 生成 → 校验/过滤 → 全量 CV。
 - 三条协议铁律：speaker 分组、dup 对照、逐折配对 Wilcoxon。
-- **过滤的尺度问题（C24/C38）**：词面相似度会让 atom 臂通过率变成臂的函数 → 改用原子集合 Jaccard。
+- **过滤的尺度问题（C24/C59）**：词面相似度会让 atom 臂通过率变成臂的函数 → 改用原子集合 Jaccard。
 
 ## 4. What signal is actually there?（测量）
 - 表 1：TJU-AD 上 marker 与 MoCA 的关联（filler d=−0.31 反向、repetition 无信号）。
 - 表 2：原子覆盖 `n_atoms` 正常 5.50 vs 受损 4.79（d=−0.29, p=.010）。
 - 图 2：VAD 三口径下核心停顿特征（中英各 5 项）方向一致。
-- **边界条件（C42）**：ADReSS 人工 CHAT 里 repetition/short_sentence 有信号，TJU-AD ASR 里没有
+- **边界条件（C63）**：ADReSS 人工 CHAT 里 repetition/short_sentence 有信号，TJU-AD ASR 里没有
   → "标记无效"是**转写管线**的性质，不是语言的性质（ASR 抹掉不流畅）。
 - 结论句：**可测的是内容覆盖与停顿结构，不是表面不流畅度；而标记是否可测取决于转录方式。**
 
@@ -52,7 +52,7 @@ and a Positive Multi-Task Baseline for Cognitive Impairment Detection**
 - 图 3：各臂 ΔAUC 森林图（按"改写幅度"排序，提示剂量效应）。
 - 机制解释：伤害来自内容/风格漂移，不是样本量（dup 中性）。
 
-## 6. Dose–response（A2，已完成，C43）
+## 6. Dose–response（A2，已完成，C64）
 - 图 4：实际长度比 0.80/0.68/0.59 → ΔAUC/ΔMAE 曲线。
 - 结果：**非单调**（ΔAUC −0.013 / +0.005 / −0.009；ΔMAE +0.049 / +0.018 / +0.031），
   Spearman |rho|=0.5, p=.67。
@@ -61,7 +61,7 @@ and a Positive Multi-Task Baseline for Cognitive Impairment Detection**
 
 ## 7. Audio augmentation: signal axis vs nuisance axis
 - 表 4：trim/extend/noise × relative/absolute VAD 的 Δ。
-- 关键数字：trim 在两种 VAD 下都显著有害（C35/C41）；noise 中性；extend 中性。
+- 关键数字：trim 在两种 VAD 下都显著有害（C35/C62）；noise 中性；extend 中性。
 - 结论句：**标签保持不变的变换，只要动了信号轴就会掉点；动干扰轴则中性。**
 
 ## 8. Paired counterfactuals（H3 首轮）
@@ -69,7 +69,7 @@ and a Positive Multi-Task Baseline for Cognitive Impairment Detection**
 - 解释：生成模型学到的"受损方向"与真实认知信号不对齐；这是"风格 vs 状态"混淆的直接证据。
 - 诚实交代：线性 RankSVM 只是一阶检验；BERT 级对比模型留作 future work。
 
-## 9. Multi-task aggregation works（正结果，C44）
+## 9. Multi-task aggregation works（正结果，C65）
 - 数据：291 个被试同时有 4 个任务（自我介绍 + 3 个图片描述），标签/MoCA 一致。
 - 表 6：单任务 vs concat vs ensemble（acc / MCC / AUC），3 个划分种子。
 - 关键数字：单任务 AUC 0.646；concat 0.688–0.693（Δ+0.044~+0.051）；
@@ -102,13 +102,13 @@ and a Positive Multi-Task Baseline for Cognitive Impairment Detection**
 |---|---|---|
 | marker 无判别力 | C15 | `scripts/marker_signal.py` |
 | 原子覆盖有效 | C16 | `src/data/atoms.py` |
-| 停顿信号非 VAD 伪影 | C39 | `vad_compare_{tjuad,adress}.json` |
-| 文本增广无增益/有害 | C18–C25, C38 | `cv_*.json` |
+| 停顿信号非 VAD 伪影 | C60 | `vad_compare_{tjuad,adress}.json` |
+| 文本增广无增益/有害 | C18–C25, C59 | `cv_*.json` |
 | 剂量-反应 | C20, A2 | `length_dose_response.json`（待） |
-| 音频 trim 有害 | C35, C41 | `cv_abs_{trim,extend,noise}.log` |
-| H3 方向不可迁移 | C40 | `cv_pair_atom_j_*.json` |
-| 剂量-反应非单调 | C43 | `length_dose_response{,_moca}.json` |
-| 四任务聚合有效 | C44 | `multitask_agg_binary*.json` |
+| 音频 trim 有害 | C35, C62 | `cv_abs_{trim,extend,noise}.log` |
+| H3 方向不可迁移 | C61 | `cv_pair_atom_j_*.json` |
+| 剂量-反应非单调 | C64 | `length_dose_response{,_moca}.json` |
+| 四任务聚合有效 | C65 | `multitask_agg_binary*.json` |
 
 ## 投稿策略
 - 若 A2 单调 → 主投测量/方法 track（INTERSPEECH、ACII、nlp4health）。

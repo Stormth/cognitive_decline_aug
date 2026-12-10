@@ -168,9 +168,16 @@ def main(args):
                                                                  pool="mean_std"))
         X_tmp = None
         if kind in ("temporal", "both"):
-            X_tmp = cached_matrix("acoustic", cfg["dataset"], "temporal_v1",
+            vad_mode = getattr(args, "vad_mode", "relative") or "relative"
+            vad_db = getattr(args, "vad_db", None)
+            if vad_db is None:
+                vad_db = -35.0 if vad_mode == "absolute" else 8.0
+            # 口径进缓存键：换 VAD 必须重算，不能命中旧特征
+            tag = f"temporal_v1|{vad_mode}|{vad_db:g}"
+            X_tmp = cached_matrix("acoustic", cfg["dataset"], tag,
                                   audio_items(recs_all),
-                                  lambda: extract_temporal_features(recs_all))
+                                  lambda: extract_temporal_features(
+                                      recs_all, vad_mode=vad_mode, delta_db=vad_db))
         if kind == "w2v":
             X = X_w2v[:, :768][keep]
         elif kind == "w2v_stat":
@@ -192,15 +199,25 @@ def main(args):
         tag = "" if target == "label" else f"_{target}"
         if kind != "w2v":
             tag += f"_{kind}"
+        if kind in ("temporal", "both"):
+            _vm = getattr(args, "vad_mode", "relative") or "relative"
+            if _vm != "relative":
+                tag += f"_{_vm}"
         if tune:
             tag += "_tuned"
         name = (f"audio_baseline{tag}.json" if cfg["dataset"] == default_ds
                 else f"audio_baseline_{cfg['dataset']}{tag}.json")
         out = paths["out_root"] / "exp0" / name
         out.parent.mkdir(parents=True, exist_ok=True)
+        extra = {}
+        if kind in ("temporal", "both"):
+            _vm = getattr(args, "vad_mode", "relative") or "relative"
+            _vd = getattr(args, "vad_db", None)
+            extra = {"vad_mode": _vm,
+                     "vad_db": (-35.0 if _vm == "absolute" else 8.0) if _vd is None else _vd}
         out.write_text(json.dumps({"config": cfg["feature"], "dataset": cfg["dataset"],
                                    "target": target, "audio_feat": kind,
-                                   "n_samples": len(recs),
+                                   "n_samples": len(recs), **extra,
                                    "metrics": summary},
                                   ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"结果已写入 {out}")
@@ -315,6 +332,11 @@ if __name__ == "__main__":
     ap.add_argument("--audio-feat", default=None,
                     help="w2v(均值池化,旧行为)/w2v_stat(均值+标准差)/"
                          "temporal(停顿语速F0)/both(拼接)")
+    ap.add_argument("--vad-mode", choices=["relative", "floor", "absolute"], default="relative",
+                    help="停顿 VAD 口径（temporal/both 生效）：relative=旧口径，"
+                         "floor=p10+delta，absolute=绝对 dBFS")
+    ap.add_argument("--vad-db", type=float, default=None,
+                    help="floor 的 delta_db（默认 8）或 absolute 的 dBFS（默认 -35）")
     ap.add_argument("--max-iter", type=int, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--tune", default="auto", choices=["auto", "on", "off"],
                     help="训练集内层CV选(标准化/k/C)；auto=非w2v口径默认开")

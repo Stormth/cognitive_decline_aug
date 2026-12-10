@@ -21,15 +21,22 @@ from pathlib import Path
 import numpy as np
 
 
-def load_matrix(dataset):
-    """优先从特征缓存读，没有就算一遍（并写缓存）。"""
+def load_matrix(dataset, vad_mode="relative", delta_db=None):
+    """优先从特征缓存读，没有就算一遍（并写缓存）。
+
+    VAD 口径必须进缓存键，否则换口径会命中旧特征（静默错误）。
+    """
     from src.common.feature_cache import audio_items, cached_matrix
     from src.data.acoustic_features import extract_temporal_features
     from src.data.dataset import load_records
 
+    if delta_db is None:
+        delta_db = -35.0 if vad_mode == "absolute" else 8.0
     recs = load_records(dataset)
-    X = cached_matrix("acoustic", dataset, "temporal_v1", audio_items(recs),
-                      lambda: extract_temporal_features(recs))
+    tag = f"temporal_v1|{vad_mode}|{delta_db:g}"
+    X = cached_matrix("acoustic", dataset, tag, audio_items(recs),
+                      lambda: extract_temporal_features(recs, vad_mode=vad_mode,
+                                                       delta_db=delta_db))
     return recs, X
 
 
@@ -81,8 +88,9 @@ def single_auc(x, y):
 def main(args):
     from src.data.acoustic_features import FEATURE_NAMES
 
-    recs, X = load_matrix(args.dataset)
-    print(f"[{args.dataset}] n={len(recs)} 特征={X.shape[1]}")
+    recs, X = load_matrix(args.dataset, args.vad_mode, args.vad_db)
+    print(f"[{args.dataset}] n={len(recs)} 特征={X.shape[1]} "
+          f"VAD={args.vad_mode} delta={args.vad_db}")
 
     moca = np.array([r.get("moca") if r.get("moca") is not None else np.nan
                      for r in recs], dtype=float)
@@ -120,5 +128,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="tjuad_2_1")
     ap.add_argument("--perm", type=int, default=2000)
+    ap.add_argument("--vad-mode", choices=["relative", "floor", "absolute"], default="relative",
+                    help="relative=p10+35%%动态范围(旧口径)；floor=p10+delta；absolute=绝对dBFS")
+    ap.add_argument("--vad-db", type=float, default=None,
+                    help="floor 的 delta_db（默认 8）或 absolute 的 dBFS（默认 -35）")
     ap.add_argument("--out", default="outputs/exp0/acoustic_report.json")
     main(ap.parse_args())
