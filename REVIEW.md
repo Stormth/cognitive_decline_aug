@@ -76,5 +76,5 @@ python -m scripts.plot_main_figures
 ## 六、当前 git 状态
 
 - main HEAD：`b02f686`（已合并协作者最新 `c9f5fab`）；工作区除协作者的 `scripts/build_controls.py` 外干净。
-- **GitHub push 未完成**：集群上 `https://github.com` 没有凭据（`could not read Username`）。
-  本地已提交、可复现；推送请在 mu01 上按 README §7 的路径做，或配好 token 后 `git push github main`。
+- **GitHub 已推送**：remote 改为 SSH（`git@github.com:Stormth/...`），已 push 到 `main`（`c9f5fab..b9665cd`）。
+  凭据用的是本机已注册的 `~/.ssh/id_ed25519`；换机器时把公钥加到 GitHub Settings → SSH keys 即可。
