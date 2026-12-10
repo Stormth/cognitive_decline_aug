@@ -23,7 +23,9 @@
 | TF-IDF + wav2vec2 融合 | 0.548 | 0.098 | 0.570 |
 | **四任务聚合（P3 ensemble）** | **0.641** | **0.299** | **0.725** |
 
-- 四任务聚合 vs TF-IDF：ΔAUC **+0.081（p<.001）**、ΔMCC +0.141。
+- 三种子（42/7/2024）范围：TF-IDF .637–.642；BERT-zh .629–.648；temporal .544–.560；
+  wav2vec2 .511–.529；融合 .567–.606；**四任务聚合 .719–.725**。
+- 四任务聚合 vs TF-IDF：ΔAUC **+0.081~+0.087（全部 p<.001）**、ΔMCC +0.14~+0.18。
 - 任务加权/声学融合：accuracy 可到 0.692–0.693（p<.001），AUC 不升（0.698–0.703, ns）。
 - 结论：**音频在当前特征下不提供增量；改进点在多任务文本聚合。**
 
@@ -51,7 +53,7 @@ python -m scripts.plot_main_figures
 
 预期：
 - `outputs/exp0/benchmark_tjuad.md` 出现上面那张表；
-- `p3_ensemble` AUC ≈ 0.72–0.73，且配对 p<.001；
+- `p3_ensemble` AUC ≈ 0.72–0.73（三种子），且配对 p<.001；
 - `multitask_fusion_binary.json` 里 `text_equal` AUC ≈ .715，`text_stack`/`fusion` accuracy ≈ .69。
 
 ## 四、关键文件
@@ -73,5 +75,5 @@ python -m scripts.plot_main_figures
 
 ## 六、当前 git 状态
 
-- main HEAD：`a04db65`（reconcile）；工作区除协作者的 `scripts/build_controls.py` 外干净。
+- main HEAD：`b956a3a` 之后（统一 benchmark）；工作区除协作者的 `scripts/build_controls.py` 外干净。
 - 未推送 GitHub（避免与协作者并行 push 冲突）；本地已可复现。
