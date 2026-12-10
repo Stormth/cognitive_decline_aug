@@ -75,5 +75,6 @@ python -m scripts.plot_main_figures
 
 ## 六、当前 git 状态
 
-- main HEAD：`b956a3a` 之后（统一 benchmark）；工作区除协作者的 `scripts/build_controls.py` 外干净。
-- 未推送 GitHub（避免与协作者并行 push 冲突）；本地已可复现。
+- main HEAD：`b02f686`（已合并协作者最新 `c9f5fab`）；工作区除协作者的 `scripts/build_controls.py` 外干净。
+- **GitHub push 未完成**：集群上 `https://github.com` 没有凭据（`could not read Username`）。
+  本地已提交、可复现；推送请在 mu01 上按 README §7 的路径做，或配好 token 后 `git push github main`。
