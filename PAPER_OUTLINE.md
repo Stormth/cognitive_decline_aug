@@ -77,6 +77,10 @@ and a Positive Multi-Task Baseline for Cognitive Impairment Detection**
 - MoCA 同向：单任务 MAE 2.755/ρ.252；concat ΔMAE −0.123/Δρ +0.190；
   ensemble ΔMAE **−0.102**/Δρ **+0.206**（p<.001）。
 - 图 5：四种单任务 + concat + ensemble 的 AUC 柱状图（含误差）。
+- **统一 benchmark（C66）**：同 291 speakers、同 CV 下，TF-IDF .642 / BERT-zh 探针 .629 /
+  temporal .544 / wav2vec2 .511 / 文本+音频融合 .570–.591 / **四任务聚合 .725**。
+  → 音频在当前特征下不提供增量；改进项是多任务文本聚合。
+- **融合的边界（C67）**：任务加权/声学融合把 accuracy 提到 .69（p<.001），但 AUC 不升（ns）。
 - 叙事：**同一被试的多个任务提供互补信号；这比合成更多文本更可靠。**
   与第 5–8 节的负结果形成对照，回答"小样本到底该怎么办"。
 

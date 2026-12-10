@@ -57,6 +57,15 @@
 
 ## S2 · 正结果下注（有时间盒）
 
+
+### B0 · 统一模型 benchmark（✅ 2026-12-11，C66/C67）
+- 291 common speakers、同一 speaker 分组 5 折×5 重复，7 个臂一张表。
+- 结果：TF-IDF AUC .642；BERT-zh 探针 .629；temporal .544；wav2vec2 .511；
+  文本+音频融合 .570–.591；**四任务聚合 .725 / MCC .299（ΔAUC +.081, p<.001）**。
+- 任务加权/声学融合：accuracy 到 .69（p<.001），AUC 不升（.698–.703, ns）。
+- 结论：音频当前不提供增量；改进应落在多任务文本聚合。
+- 产物：`benchmark_tjuad.json/.md`、`multitask_fusion_binary.json`。
+
 ### B1 · H3 配对反事实训练（4–6 周，8 周死线）
 - 数据：现有 `label_preserved` / `label_switched` 最小对立对（`source_id` 可追溯）。
 - 方法：成对/对比目标（pairwise ranking 或 contrastive），而不是"把合成样本加进训练集"。
