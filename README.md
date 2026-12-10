@@ -717,6 +717,7 @@ repetition 完全无信号（AUC 0.510，p=0.51）。也就是说 H2 里"控制 
 | 环境（生成） | `/work/2026/guotianhang/venvs/gen`：基于 `rl-algo`（torch 2.15+cu132 / transformers 5.24，无 torchvision），另装 fla/einops/scikit-learn/pandas |
 | 模型 | `/work/shared/plms/Qwen3.6` 可用；`Qwen2.5-7B` 是空壳；`Qwen2.5-Omni-7B` 在 Pytorch_for_LDBH 里 import 失败 |
 | Git | 集群直连 GitHub **不稳**：`git fetch` 会挂起。可靠路径是在 **mu01** 上 `git fetch github main --depth=1` + `git reset --hard FETCH_HEAD`；还是失败就用 `git format-patch -1 --stdout \| ssh mu01 "git apply"` 传代码补丁 |
+| Git（血泪） | **禁止用 tar 同步代码**（2026-12-10 因此造成分叉：集群 20 个未推送提交被覆盖、7 个文件本地缺失、C38-C44 编号冲突）。同步一律走 git；动手前先 `git fetch` + `git log github/main..HEAD` 看有没有别人的未推送提交 |
 | 传输 | 大文件走网盘 `https://siat.dang.group/`，**不要 scp**（frp 24Mbps / 月 150G）；代码补丁可以走 ssh stdin |
 | pip | 集群默认源不通，必须 `-i https://pypi.tuna.tsinghua.edu.cn/simple` |
 
